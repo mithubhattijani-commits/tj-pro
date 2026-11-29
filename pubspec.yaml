@@ -169,6 +169,7 @@ flutter:
     - assets/music/news_music_2.mp3
     - assets/music/news_music_3.mp3
     - assets/music/news_music_4.mp3
+    - shorebird.yaml
   # Logo Maker text styles (v1.32.0): the three display faces the
   # text-to-logo styles ask for — bundled so they render exactly
   # as named on every phone, online or off. Before this, 'Georgia'
