@@ -685,6 +685,9 @@ class _TemplatesLibraryScreenState extends State<TemplatesLibraryScreen> {
     target.logoVideoKeyColor = source.logoVideoKeyColor;
     target.logoKeyedFramesDir = source.logoKeyedFramesDir;
     target.logoVideoStillPath = source.logoVideoStillPath;
+    target.logoImageSourcePath = source.logoImageSourcePath;
+    target.logoImageKeyColor = source.logoImageKeyColor;
+    target.logoImageKeyTolerance = source.logoImageKeyTolerance;
     target.topRibbon = source.topRibbon.copyWith();
     target.urduRibbon = source.urduRibbon.copyWith();
     target.englishRibbon = source.englishRibbon.copyWith();

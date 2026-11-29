@@ -268,18 +268,39 @@ ProjectHandoff buildHandoff({
 }
 
 /// Effective preset for a project: a copy of [preset] with the
-/// project's own ticker/headline applied to the top ribbon (the
-/// ribbon-content rule: top = CURRENT story). The reel export and the
-/// template preview both render from this, so the PNG matches what
-/// the user sees on screen.
+/// project's own texts applied to the ribbons (the
+/// ribbon-content rule: top = CURRENT story; Point #44b: in the
+/// Final 3-Ribbon design the project's Urdu ticker drives the
+/// middle (urdu) ribbon — the national scrolling ticker — while
+/// in the classic design it drives the top ribbon's ticker
+/// strip). The reel export and the template preview both render
+/// from this, so the PNG matches what the user sees on screen.
 ChannelPreset effectivePresetFor({
   required NewsProject project,
   required ChannelPreset preset,
 }) {
   final copy = ChannelPreset.fromJson(preset.toJson());
   final ticker = project.tickerText.trim();
-  copy.topRibbon.text =
-      ticker.isEmpty ? project.headline.trim() : ticker;
+  if (copy.finalIs3Ribbon) {
+    // Point #44b (v1.28.0): in the Final 3-Ribbon design the
+    // bands have fixed jobs — YELLOW (top) = the CURRENT story,
+    // RED (middle) = the national URDU scrolling ticker, DARK
+    // (bottom) = the international ticker. The project's Urdu
+    // ticker therefore drives the URDU ribbon, and the top
+    // ribbon keeps the headline. Before this fix the ticker
+    // landed on the TOP band and the red band forever showed
+    // the preset's own urdu text (short → pinned static), so a
+    // pasted ticker never scrolled where the user watches for
+    // it. The Maker preview applies the identical rule
+    // (_previewPreset), so preview == export still holds.
+    copy.topRibbon.text = project.headline.trim();
+    if (ticker.isNotEmpty) {
+      copy.urduRibbon.text = ticker;
+    }
+  } else {
+    copy.topRibbon.text =
+        ticker.isEmpty ? project.headline.trim() : ticker;
+  }
   // v1.5.2 (fix #65): the project's English ticker text drives
   // the bottom ribbon — the same rule the Maker preview applies,
   // so preview and export can never disagree.

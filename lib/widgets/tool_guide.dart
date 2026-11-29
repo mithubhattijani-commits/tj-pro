@@ -373,7 +373,7 @@ const Map<String, ToolGuideEntry> _veGuides = {
     ],
   ),
   've.trim': ToolGuideEntry(
-    title: 'Trim / Roll / Slip',
+    title: 'Trim / Roll / Slip / Slide',
     what:
         'Fixing the clip\'s length and inside portion. There are three modes '
         'are: Trim (cutting edges), Roll (the boundary of two clips), '
@@ -383,11 +383,15 @@ const Map<String, ToolGuideEntry> _veGuides = {
       'Trim: set start/end with the sliders, or keep the playhead inside the clip and tap "Start → playhead" / "End → playhead".',
       'Roll: the boundary will move — one clip longer, the other shorter, total length unchanged. Drag the handle on the timeline or tap the 1-frame buttons.',
       'Slip: the clip stays in its place; the inner portion slides forward/back. Drag the clip left/right on the timeline or tap the 0.1s buttons.',
+      'Slide (the "Slide / insert / paste" section): the selected clip itself moves along the timeline with the 0.1s buttons — its own length stays the same, its neighbours absorb the move, and the total length never changes.',
+      'Copy remembers the selected clip; "Paste at playhead" places an independent copy at the playhead, and "Insert clip…" picks a new video and places it there — a clip under the playhead splits to make room.',
       'The Range (In/Out), Snap and Timecode settings are also below in this panel.',
     ],
     tips: [
       'A photo clip does not slip — it has no inner portion to slide.',
       'Roll happens only between two clips — it does not apply at the first clip\'s start or the last clip\'s end.',
+      'Slide needs neighbours on both sides — the first and last clips cannot slide.',
+      'Markers, beats and captions are timed in seconds — they do not move when Slide, Paste or Insert shifts the clips.',
     ],
   ),
   've.delete': ToolGuideEntry(
@@ -610,11 +614,15 @@ const Map<String, ToolGuideEntry> _veGuides = {
     steps: [
       'Sticker tab: choose a sticker, set its place and size.',
       'PIP tab: place another video/photo on top; edges can be round or masked too.',
+      'Move the inset with your finger: drag it anywhere on the preview and it stays where you drop it — or pinch with two fingers to resize it. The corner presets and the Size slider set the same place and size.',
+      'Blend and Mask live in the PIP panel: pick a blend mode (Screen, Multiply, Overlay…) and a mask shape with a soft feather — both show live in the preview and come out the same in the export.',
       'PIP timing: set the Start/End sliders (or the playhead buttons) to show the inset only on part of the timeline — the PIP lane shows that window as a segment; drag the segment to move the window.',
       'Keyframes tab: give something movement over time.',
+      'Clip keyframes (multi-point): in the Keyframes tab\'s "Clip keyframes" section, pick a property (Position X/Y, Scale, Rotation, Opacity), move the playhead inside the selected clip and tap "Add keyframe at playhead" — the point captures the inset\'s value at that moment. Add more points for multi-step motion; tap a point in the list to choose the easing of the move that follows it, or delete it. The points live on the selected clip and Undo covers them.',
       'Confirm with ✓.',
     ],
     tips: [
+      'Clip keyframes are PREVIEW-ONLY for now: they move the inset in the preview, but the export does not render them yet. The two-pose keyframe tracks (title and PIP, above them in the same tab) DO export.',
       'When PIP is selected, the element row appears below — Edit/Delete is easy from there.',
       'The PIP sections (Position, Size, Style, Blend, Mask) are chips in one line at the top of the panel — tap a chip and only that section\'s options appear.',
       'A Motion overlay placed with "Place on Video" is this same PIP layer — its timing window is set the same way. The inset starts at its own beginning when the window starts; in the preview it loops inside the window, in the export a shorter inset holds its last frame until the window ends.',
@@ -1032,6 +1040,7 @@ const ToolGuideEntry _motionGuide = ToolGuideEntry(
     'UNDO / REDO / RESET: the Editor top bar undoes and redoes every change; Reset brings back the design exactly as you opened it.',
     'Tapping SAVE saves the design in "My Templates" — it reopens from the My Templates category of the Gallery.',
     'Tap "Place on Video" — the design becomes a video and is placed as a PIP overlay in the Video Editor; then place it on your video and export.',
+    'EXPORT: in the Editor, the Export section saves the design itself as a file — MP4 (with its background), a transparent PNG sequence, and — only when your phone passes the built-in encoder check — WebM Alpha or MOV ProRes with a transparent background. Pick 720p, 1080p or 4K (4K needs a design of 6 seconds or less, or Pro), Standard or High quality; the estimated size is written before you export, and the finished file can be shared straight from the Editor.',
     'In the Video Editor, the overlay is the PIP layer: set its place/size in the PIP panel, and its timing in "PIP timing" (Start/End) or by dragging its segment on the timeline PIP lane — it then shows only inside that window, in the preview and the export alike.',
   ],
   tips: [
@@ -1039,6 +1048,7 @@ const ToolGuideEntry _motionGuide = ToolGuideEntry(
     'PRO designs are included for Pro users — no coins needed.',
     'A design you create yourself is always free — keyframes included.',
     'There is one PIP layer: a new "Place on Video" replaces the previous inset, it does not stack a second one.',
+    'Transparent export drops only the empty canvas backdrop — a background layer you designed stays in the picture.',
   ],
 );
 
@@ -1126,10 +1136,12 @@ const Map<String, ToolGuideEntry> _nsGuides = {
       'Write the ticker text — join each news item with a separate line/symbol.',
       'Choose the direction: for Urdu, right-to-left is usually right.',
       'Set the speed and font — it will run the same in the preview and the export.',
+      'In the Final 3-Ribbon template the bands have fixed jobs: the yellow band shows the current story (the headline), the RED band runs this Urdu ticker, and the dark band runs the English ticker — so the Urdu ticker pasted here scrolls on the red band, in the preview and the export alike.',
     ],
     tips: [
       'If the direction is wrong, the ticker will run the wrong way — check it in the preview before export.',
       'A very long ticker takes time to read to the end — keep it short.',
+      'The bottom band\'s colour lives in the Ribbons panel (the Bottom ribbon editor) — one home for it, so the two panels can never disagree.',
     ],
   ),
   'ns.ribbons': ToolGuideEntry(
@@ -1144,7 +1156,7 @@ const Map<String, ToolGuideEntry> _nsGuides = {
     ],
     tips: [
       'These are the channel (preset) settings — they apply automatically to new projects.',
-      'Each story\'s own ticker text is in the Ticker panel; here is only the design.',
+      'Ribbons vs Ticker: THIS panel is the bands themselves — the design, the band heights, and the channel\'s default band texts, colours, speeds and on/off switches. The Ticker panel is THIS story\'s ticker texts (Urdu + English) with their direction, font, speed and loop. Different jobs, two homes — and the bottom band\'s colour is set only here.',
     ],
   ),
   'ns.logo': ToolGuideEntry(
@@ -1157,6 +1169,8 @@ const Map<String, ToolGuideEntry> _nsGuides = {
         'centre (pivot — default is the box\'s centre), at its own delay.',
     steps: [
       'Choose the logo picture (or video) — the video\'s background is removed automatically.',
+      'For a logo PICTURE, the "Background (chroma key)" section of this panel (the Background item in the bottom bar) does the same job: "Auto remove background" detects the solid colour around the logo and removes it; if it picks the wrong colour, tap "Pick key colour" and tap the background in the logo picture itself. The Tolerance slider controls how much of the colour is removed — raise it if edges of the background remain, lower it if parts of the logo start disappearing. "Remove key" brings the original picture back — the original file is never changed, the key works on a copy, and the preview and the export both use the keyed copy. Chroma key works best on a solid, single-colour background.',
+      'For a logo VIDEO, the same Background section adds the manual path: if the automatic key took the wrong colour, tap "Pick key colour" — a frame of the video appears; tap the background in it and the video is re-keyed with that colour. "Auto remove background" runs the detection again, and "Remove key" plays the video as-is.',
       'For the cube: set the rotation speed, direction and tilt; if you want, give a different picture on each face.',
       'For Logo Parts, use the buttons below in order: Logo → Parts → Rotate → Timing → Glow → Save.',
       'In the Parts tab, tap "Suggest parts automatically" — the app will suggest boxes for the logo\'s elements. The suggestion is only a start: drag the box to move it, drag its corner to fix the size, or draw a box yourself with "Create new box" to make a part.',
@@ -1220,6 +1234,7 @@ const Map<String, ToolGuideEntry> _nsGuides = {
       'Write the reporter\'s name and attach a photo.',
       'Choose the strap style — it will show in the preview.',
       'Background Remove / Replace runs in the background with progress in the status line — the app stays responsive while it works.',
+      'For a photo on a SOLID background (like a green screen), the Background section\'s chroma key is quicker than the AI remove: "Auto remove (chroma)" detects the border colour by itself, or tap "Pick key colour" and tap the background in the photo; the Tolerance slider sets how much of the colour is removed. It works on a copy — "Remove key" brings the original photo back, and the preview and the export both use the same keyed photo.',
       'If speaking is difficult, open the Teleprompter: the script will run in front of you, read and record — the recording joins the clips by itself.',
     ],
     tips: [

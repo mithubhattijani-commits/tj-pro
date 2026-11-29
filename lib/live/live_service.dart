@@ -41,6 +41,7 @@ class LiveService {
   int _cameraIndex = 0;
   bool _ready = false;
   bool _live = false;
+  bool _disposed = false;
   Timer? _overlayTimer;
   Timer? _statsTimer;
   double _tickerPx = 0;
@@ -60,7 +61,30 @@ class LiveService {
   bool get isLive => _live;
   NewsTemplate get template => _template;
 
+  /// Notifier writes are dispose-safe: async methods (stopLive,
+  /// goLive, initCamera) can resume after dispose() has run — the
+  /// Live screen fires stopLive() and dispose() together when it is
+  /// popped — and writing to a disposed ValueNotifier throws
+  /// (crash report id 13: stopLive writing destinations after
+  /// dispose). A disposed service simply drops the update; nobody
+  /// is listening any more.
+  void _setStatus(String value) {
+    if (_disposed) return;
+    status.value = value;
+  }
+
+  void _setDestinations(Map<String, LiveDestinationState> states) {
+    if (_disposed) return;
+    destinations.value = states;
+  }
+
+  void _setStatsLine(String value) {
+    if (_disposed) return;
+    statsLine.value = value;
+  }
+
   void setTemplate(NewsTemplate template) {
+    if (_disposed) return;
     _template = template;
   }
 
@@ -75,11 +99,12 @@ class LiveService {
   /// Initializes the camera (back camera preferred). Safe to call
   /// repeatedly; a second call is a no-op once ready.
   Future<bool> initCamera() async {
+    if (_disposed) return false;
     if (_ready && _controller != null) return true;
     try {
       final cameras = await availableCameras();
       if (cameras.isEmpty) {
-        status.value = 'No camera found.';
+        _setStatus('No camera found.');
         return false;
       }
       final selected = cameras.firstWhere(
@@ -100,14 +125,22 @@ class LiveService {
         height: 1280,
       );
       await controller.setFrameRate(30);
+      if (_disposed) {
+        // Screen went away mid-init: drop the fresh controller
+        // instead of publishing it on a dead service.
+        try {
+          await controller.dispose();
+        } catch (_) {}
+        return false;
+      }
       _controller = controller;
       _cameras = cameras;
       _cameraIndex = cameras.indexOf(selected);
       _ready = true;
-      status.value = 'Camera ready.';
+      _setStatus('Camera ready.');
       return true;
     } catch (e) {
-      status.value = 'Camera could not start: $e';
+      _setStatus('Camera could not start: $e');
       return false;
     }
   }
@@ -119,8 +152,10 @@ class LiveService {
   /// Studio selector. Returns true when at least one destination
   /// started.
   Future<bool> goLive({Set<String>? only}) async {
+    if (_disposed) return false;
     if (_live) return true;
     final keys = await StreamKeyStore.load();
+    if (_disposed) return false;
     final targets = <StreamDestination>[];
     final states = <String, LiveDestinationState>{};
     if (keys.facebook != null &&
@@ -146,23 +181,30 @@ class LiveService {
       states['youtube'] = LiveDestinationState.starting;
     }
     if (targets.isEmpty) {
-      status.value =
-          'Save the Facebook or YouTube stream key first.';
+      _setStatus('Save the Facebook or YouTube stream key first.');
       return false;
     }
     if (!await initCamera()) return false;
     final controller = _controller;
     if (controller == null) return false;
-    destinations.value = states;
-    status.value = 'Live is connecting…';
+    _setDestinations(states);
+    _setStatus('Live is connecting…');
     try {
       await controller.startMultiStreaming(targets);
+      if (_disposed) {
+        // Torn down while the stream was starting: stop it again
+        // instead of leaving a live stream on a dead service.
+        try {
+          await controller.stopMultiStreaming();
+        } catch (_) {}
+        return false;
+      }
       _live = true;
       for (final id in states.keys) {
         states[id] = LiveDestinationState.live;
       }
-      destinations.value = Map.of(states);
-      status.value = 'LIVE — ${targets.length} platform(s)';
+      _setDestinations(Map.of(states));
+      _setStatus('LIVE — ${targets.length} platform(s)');
       _startOverlayLoop();
       _startStatsLoop();
       return true;
@@ -174,14 +216,15 @@ class LiveService {
       for (final id in states.keys) {
         states[id] = LiveDestinationState.failed;
       }
-      destinations.value = Map.of(states);
-      status.value = 'Live could not start: $e';
+      _setDestinations(Map.of(states));
+      _setStatus('Live could not start: $e');
       return false;
     }
   }
 
   /// Stops every destination and the overlay loop.
   Future<void> stopLive() async {
+    if (_disposed) return;
     _overlayTimer?.cancel();
     _overlayTimer = null;
     _statsTimer?.cancel();
@@ -193,26 +236,27 @@ class LiveService {
       await _controller?.stopMultiStreaming();
     } catch (_) {}
     _live = false;
-    destinations.value = {};
-    statsLine.value = '';
-    status.value = 'Live has ended.';
+    _setDestinations({});
+    _setStatsLine('');
+    _setStatus('Live has ended.');
   }
 
   /// Stops ONE platform, keeping the other live.
   Future<void> stopDestination(String id) async {
+    if (_disposed) return;
     try {
       await _controller?.stopStreamingDestination(id);
     } catch (_) {}
     final states = Map.of(destinations.value);
     states[id] = LiveDestinationState.stopped;
-    destinations.value = states;
+    _setDestinations(states);
     if (!states.values.contains(LiveDestinationState.live)) {
       _live = false;
       _overlayTimer?.cancel();
       _overlayTimer = null;
       _statsTimer?.cancel();
       _statsTimer = null;
-      status.value = 'Live has ended.';
+      _setStatus('Live has ended.');
     }
   }
 
@@ -222,6 +266,7 @@ class LiveService {
   /// camera, which always works. A failed live switch never kills
   /// the stream — it only reports the failure.
   Future<void> switchCamera() async {
+    if (_disposed) return;
     if (_cameras.length < 2 || _controller == null) return;
     final next = (_cameraIndex + 1) % _cameras.length;
     final target = _cameras[next];
@@ -231,14 +276,14 @@ class LiveService {
       // or kill the live stream.
       final targetName = target.name;
       if (targetName == null) {
-        status.value = 'Camera switch failed (camera name not found).';
+        _setStatus('Camera switch failed (camera name not found).');
         return;
       }
       try {
         await _controller?.switchCamera(targetName);
         _cameraIndex = next;
       } catch (_) {
-        status.value = 'Camera switch failed (during live).';
+        _setStatus('Camera switch failed (during live).');
       }
       return;
     }
@@ -258,11 +303,19 @@ class LiveService {
         height: 1280,
       );
       await controller.setFrameRate(30);
+      if (_disposed) {
+        // Screen went away mid-switch: drop the fresh controller
+        // instead of publishing it on a dead service.
+        try {
+          await controller.dispose();
+        } catch (_) {}
+        return;
+      }
       _controller = controller;
       _cameraIndex = next;
       _ready = true;
     } catch (e) {
-      status.value = 'Camera switch failed: $e';
+      _setStatus('Camera switch failed: $e');
     }
   }
 
@@ -270,6 +323,7 @@ class LiveService {
   /// setAudioMuted does NOT exist on 2.1.1's CameraController
   /// (first release build failed on exactly that name).
   Future<void> setMuted(bool muted) async {
+    if (_disposed) return;
     try {
       await _controller?.setHasAudio(!muted);
     } catch (_) {}
@@ -320,8 +374,9 @@ class LiveService {
           final fps = stats.fps;
           final bitrate = stats.bitrate;
           if (fps != null || bitrate != null) {
-            statsLine.value =
-                '${fps ?? '?'} fps • ${bitrate != null ? (bitrate / 1024).round() : '?'} kbps';
+            _setStatsLine(
+              '${fps ?? '?'} fps • ${bitrate != null ? (bitrate / 1024).round() : '?'} kbps',
+            );
           }
         } catch (_) {}
       },
@@ -329,6 +384,8 @@ class LiveService {
   }
 
   Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
     _overlayTimer?.cancel();
     _statsTimer?.cancel();
     status.dispose();

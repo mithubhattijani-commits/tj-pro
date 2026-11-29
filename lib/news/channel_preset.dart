@@ -293,6 +293,9 @@ class ChannelPreset {
     this.logoVideoKeyColor,
     this.logoKeyedFramesDir,
     this.logoVideoStillPath,
+    this.logoImageSourcePath,
+    this.logoImageKeyColor,
+    this.logoImageKeyTolerance = 0.30,
     Map<String, String>? logoCubeFacePaths,
     this.logoCubeSpeedSec = 6.0,
     this.logoCubeDirection = 'cw',
@@ -398,6 +401,24 @@ class ChannelPreset {
   /// colour exists, plain otherwise) — panel thumbnail and
   /// export fallback.
   String? logoVideoStillPath;
+
+  /// v1.27.0 (Part 5B): still-IMAGE logo chroma key. When an
+  /// image logo's background has been keyed out, [logoPath]
+  /// points at the KEYED PNG copy (so the preview cube and
+  /// every export read the keyed image through the existing
+  /// path — parity by construction) and this field keeps the
+  /// ORIGINAL picked image, which is never modified and is
+  /// the source for re-keying / colour picking. Null = the
+  /// image is not keyed.
+  String? logoImageSourcePath;
+
+  /// The keyed colour (ARGB) for the image logo, auto-detected
+  /// from its border or picked by the user. Null = not keyed.
+  int? logoImageKeyColor;
+
+  /// Keying tolerance (normalized colour distance 0..1) for
+  /// the image logo. Default 0.30.
+  double logoImageKeyTolerance;
 
   /// Build 13 (point #19): Logo Cube per-face images — keys
   /// 'front' / 'back' / 'left' / 'right' / 'top' / 'bottom'
@@ -798,6 +819,9 @@ class ChannelPreset {
         'logoVideoKeyColor': logoVideoKeyColor,
         'logoKeyedFramesDir': logoKeyedFramesDir,
         'logoVideoStillPath': logoVideoStillPath,
+        'logoImageSourcePath': logoImageSourcePath,
+        'logoImageKeyColor': logoImageKeyColor,
+        'logoImageKeyTolerance': logoImageKeyTolerance,
         'logoCubeFacePaths': logoCubeFacePaths,
         'logoCubeSpeedSec': logoCubeSpeedSec,
         'logoCubeDirection': logoCubeDirection,
@@ -864,6 +888,11 @@ class ChannelPreset {
       logoVideoKeyColor: json['logoVideoKeyColor'] as int?,
       logoKeyedFramesDir: json['logoKeyedFramesDir'] as String?,
       logoVideoStillPath: json['logoVideoStillPath'] as String?,
+      // v1.27.0 (Part 5B): absent on older saves → not keyed.
+      logoImageSourcePath: json['logoImageSourcePath'] as String?,
+      logoImageKeyColor: json['logoImageKeyColor'] as int?,
+      logoImageKeyTolerance:
+          (json['logoImageKeyTolerance'] as num?)?.toDouble() ?? 0.30,
       // Build 13: absent on pre-v1.10.0 saves -> defaults
       // (no per-face images, 6 s revolution, clockwise, Samne
       // view, no pedestal).
@@ -1089,6 +1118,9 @@ class ChannelPresetStore {
       logoVideoKeyColor: preset.logoVideoKeyColor,
       logoKeyedFramesDir: preset.logoKeyedFramesDir,
       logoVideoStillPath: preset.logoVideoStillPath,
+      logoImageSourcePath: preset.logoImageSourcePath,
+      logoImageKeyColor: preset.logoImageKeyColor,
+      logoImageKeyTolerance: preset.logoImageKeyTolerance,
       topRibbon: preset.topRibbon.copyWith(),
       urduRibbon: preset.urduRibbon.copyWith(),
       englishRibbon: preset.englishRibbon.copyWith(),

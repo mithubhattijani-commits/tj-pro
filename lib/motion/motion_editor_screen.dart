@@ -23,6 +23,16 @@
 /// Undo/Redo/Reset over scene snapshots (CHECK #8 note §6:
 /// every edit pushes the pre-edit scene; playhead/selection
 /// are NOT history).
+///
+/// M6 (v1.27.0): the EXPORT section at the panel's end —
+/// the design leaves the app as a real file (MP4, or the
+/// transparent formats the M1 probe proved on this phone:
+/// WebM alpha / MOV ProRes, plus a PNG sequence), with
+/// resolution + quality choices that map to real renderer /
+/// encoder parameters, an estimated size shown up front,
+/// progress while it renders, and a Share button for the
+/// finished file. See `motion_export.dart` for the honesty
+/// rules the option lists are built from.
 library;
 
 import 'dart:io';
@@ -38,7 +48,9 @@ import 'package:path_provider/path_provider.dart';
 
 import '../services/feature_gate.dart';
 import '../services/ffmpeg_service.dart';
+import '../services/pro_service.dart';
 import '../video/video_editor_screen.dart';
+import 'motion_export.dart';
 import 'motion_hit_test.dart';
 import 'motion_keyframe_convert.dart';
 import 'motion_keyframes.dart';
@@ -154,6 +166,19 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
   MotionProperty _kfProperty = MotionProperty.opacity;
   double? _kfTime;
 
+  /// v1.27.0 M6: standalone-export state (see
+  /// `motion_export.dart`). The format/resolution selections
+  /// are re-validated against the probe verdicts and the 4K
+  /// gate on every build — a selection the phone cannot
+  /// honour is never what gets exported.
+  MotionExportFormat _expFormat = MotionExportFormat.mp4;
+  MotionExportResolution _expRes = MotionExportResolution.fullHd1080;
+  MotionExportQuality _expQuality = MotionExportQuality.standard;
+  bool _expBusy = false;
+  bool _probeBusy = false;
+  double _expProgress = 0;
+  MotionExportResult? _expResult;
+
   MotionLayer? get _layer {
     for (final l in _scene.layers) {
       if (l.id == _selId) return l;
@@ -211,6 +236,13 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
     for (final e in _imagePaths.entries) {
       _decodeImage(e.key, e.value);
     }
+    // M6: load the cached alpha-probe verdicts so the Export
+    // section offers only the transparent formats this phone
+    // has PROVEN it can encode (never probed = not offered
+    // until the user runs the check in the Export section).
+    MotionAlphaProbe.load().then((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   void _onTick(Duration elapsed) {
@@ -447,6 +479,321 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
     }
   }
 
+  // ── Standalone export (M6) ────────────────────────────────
+
+  /// The format that would actually be exported right now:
+  /// the user's pick when the probe proved it, else MP4.
+  MotionExportFormat get _effectiveExpFormat =>
+      motionExportFormatAvailable(
+        _expFormat,
+        webmProbed: MotionAlphaProbe.webmAlpha,
+        movProbed: MotionAlphaProbe.movAlpha,
+      )
+          ? _expFormat
+          : MotionExportFormat.mp4;
+
+  /// The resolution that would actually be exported: the
+  /// user's pick when the 4K gate allows it, else 1080p.
+  MotionExportResolution get _effectiveExpRes =>
+      motionExportResolutionAvailable(
+        _expRes,
+        durationSec: _scene.durationSec,
+        proActive: ProService.instance.proActive,
+      )
+          ? _expRes
+          : MotionExportResolution.fullHd1080;
+
+  Future<void> _runProbe() async {
+    setState(() => _probeBusy = true);
+    await MotionAlphaProbe.probe();
+    if (mounted) setState(() => _probeBusy = false);
+  }
+
+  Future<void> _export() async {
+    if (FeatureGate.isKilled(KillableFeature.motion)) {
+      setState(() => _status = 'Motion is off right now (kill switch).');
+      return;
+    }
+    final format = _effectiveExpFormat;
+    final res = _effectiveExpRes;
+    setState(() {
+      _expBusy = true;
+      _expProgress = 0;
+      _status = 'Exporting…';
+    });
+    try {
+      final r = await MotionExportService.exportDesign(
+        scene: _scene,
+        name: _name,
+        format: format,
+        resolution: res,
+        quality: _expQuality,
+        images: _images,
+        onProgress: (f) {
+          if (mounted) setState(() => _expProgress = f);
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _expResult = r;
+        _status = r.format.isSequence
+            ? 'Exported ${r.frameCount} PNG frames '
+                '(${r.width}×${r.height}) — saved in the '
+                'app\'s Motion Exports folder.'
+            : 'Exported ${p.basename(r.path)} '
+                '(${(r.bytes / 1000000).toStringAsFixed(1)} MB, '
+                '${r.width}×${r.height}) — saved in the app\'s '
+                'Motion Exports folder.';
+      });
+    } on StateError catch (e) {
+      if (mounted) setState(() => _status = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _status = 'Export failed — try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _expBusy = false);
+    }
+  }
+
+  Future<void> _shareExport() async {
+    final r = _expResult;
+    if (r == null || r.format.isSequence) return;
+    final res = await MotionExportService.shareExport(File(r.path));
+    if (!mounted) return;
+    if (!res.ok) {
+      setState(() => _status = 'Share failed: ${res.error}');
+    }
+  }
+
+  Widget _expChip({
+    required String keyName,
+    required String label,
+    required bool selected,
+    required VoidCallback? onTap,
+  }) {
+    return GestureDetector(
+      key: Key(keyName),
+      onTap: onTap,
+      child: Opacity(
+        opacity: onTap == null ? 0.35 : 1,
+        child: Container(
+          padding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            gradient: selected
+                ? const LinearGradient(colors: [_kBlue, _kPurple])
+                : null,
+            color: selected ? null : _kCard,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: selected ? Colors.transparent : Colors.white12,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? Colors.white : Colors.white70,
+              fontSize: 12,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _exportControls() {
+    final webmOk = MotionAlphaProbe.webmAlpha;
+    final movOk = MotionAlphaProbe.movAlpha;
+    final format = _effectiveExpFormat;
+    final res = _effectiveExpRes;
+    final size = motionExportSize(_scene, res);
+    // v1.28.0 (CHECK 10 swap): the regenerated module's
+    // estimate is scene-based (it derives the size itself).
+    final est = estimateMotionExportBytes(
+      scene: _scene,
+      format: format,
+      resolution: res,
+      quality: _expQuality,
+    );
+    final estText = est >= 1000000
+        ? '~${(est / 1000000).toStringAsFixed(1)} MB'
+        : '~${(est / 1000).round()} KB';
+    final fourKGated = !motionExportResolutionAvailable(
+      MotionExportResolution.uhd4k,
+      durationSec: _scene.durationSec,
+      proActive: ProService.instance.proActive,
+    );
+    final result = _expResult;
+    return [
+      _sectionTitle('Export'),
+      const Text(
+        'Save this design as a file — for another editor, a '
+        'client, or backup. MP4 includes the background; the '
+        'transparent formats keep an alpha channel.',
+        style: TextStyle(color: Colors.white54, fontSize: 12.5),
+      ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final f in MotionExportFormat.values)
+            if (motionExportFormatAvailable(
+              f,
+              webmProbed: webmOk,
+              movProbed: movOk,
+            ))
+              _expChip(
+                keyName: 'motionExpFmt-${f.name}',
+                label: f.label,
+                selected: format == f,
+                onTap: _expBusy
+                    ? null
+                    : () => setState(() => _expFormat = f),
+              ),
+        ],
+      ),
+      if ((webmOk == null || movOk == null) && !_probeBusy)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: OutlinedButton.icon(
+            key: const Key('motionExpProbe'),
+            onPressed: _runProbe,
+            icon: const Icon(Icons.fact_check_outlined, size: 17),
+            label: const Text('Check transparent formats'),
+          ),
+        ),
+      if (_probeBusy)
+        const Padding(
+          padding: EdgeInsets.only(top: 10),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              SizedBox(width: 8),
+              Text(
+                'Testing this phone\'s encoders…',
+                style: TextStyle(color: Colors.white54, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+      if (webmOk == false && movOk == false)
+        const Padding(
+          padding: EdgeInsets.only(top: 8),
+          child: Text(
+            'Transparent video formats are not supported on '
+            'this phone — MP4 and PNG Sequence still work.',
+            key: Key('motionExpNoAlpha'),
+            style: TextStyle(color: Colors.white38, fontSize: 11.5),
+          ),
+        ),
+      const SizedBox(height: 10),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final r in MotionExportResolution.values)
+            _expChip(
+              keyName: 'motionExpRes-${r.name}',
+              label: r.label,
+              selected: res == r,
+              onTap: _expBusy ||
+                      !motionExportResolutionAvailable(
+                        r,
+                        durationSec: _scene.durationSec,
+                        proActive: ProService.instance.proActive,
+                      )
+                  ? null
+                  : () => setState(() => _expRes = r),
+            ),
+        ],
+      ),
+      if (fourKGated)
+        const Padding(
+          padding: EdgeInsets.only(top: 6),
+          child: Text(
+            '4K needs a design of 6 seconds or less — or Pro.',
+            key: Key('motionExp4kNote'),
+            style: TextStyle(color: Colors.white38, fontSize: 11.5),
+          ),
+        ),
+      if (motionExportQualityApplies(format)) ...[
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final q in MotionExportQuality.values)
+              _expChip(
+                keyName: 'motionExpQ-${q.name}',
+                label: q.label,
+                selected: _expQuality == q,
+                onTap: _expBusy
+                    ? null
+                    : () => setState(() => _expQuality = q),
+              ),
+          ],
+        ),
+      ],
+      Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Text(
+          'Estimated size $estText · ${size.width}×${size.height} '
+          '· $kMotionExportFps fps',
+          key: const Key('motionExpEstimate'),
+          style: const TextStyle(color: Colors.white38, fontSize: 11.5),
+        ),
+      ),
+      const SizedBox(height: 8),
+      SizedBox(
+        width: double.infinity,
+        child: ElevatedButton.icon(
+          key: const Key('motionExpRun'),
+          onPressed: _expBusy ? null : _export,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: _kPurple,
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(vertical: 13),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+          icon: _expBusy
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: Colors.white),
+                )
+              : const Icon(Icons.file_download_outlined, size: 19),
+          label: Text(
+            _expBusy
+                ? 'Exporting… ${(_expProgress * 100).round()}%'
+                : 'Export File',
+            style: const TextStyle(
+                fontWeight: FontWeight.w700, fontSize: 14),
+          ),
+        ),
+      ),
+      if (result != null && !result.format.isSequence)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: OutlinedButton.icon(
+            key: const Key('motionExpShare'),
+            onPressed: _shareExport,
+            icon: const Icon(Icons.share_outlined, size: 17),
+            label: Text('Share ${p.basename(result.path)}'),
+          ),
+        ),
+    ];
+  }
+
   // ── Build ─────────────────────────────────────────────────
 
   @override
@@ -668,6 +1015,16 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
                 ..._addLayerControls(),
                 if (layer != null) ..._layerControls(layer),
                 ..._sceneControls(),
+                // v1.27.0 verification fix: the M6 draft placed
+                // the Export section directly under Place on
+                // Video, pushing the selected layer's editing
+                // controls ~350px down the lazy list — off the
+                // first screen and out of the build window
+                // (build_v1140/build_v1170 text-layer tests
+                // failed). Export is a finishing action: it
+                // belongs at the END of the panel, after the
+                // editing controls it used to displace.
+                ..._exportControls(),
               ],
             ),
           ),
