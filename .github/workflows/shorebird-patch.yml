@@ -41,10 +41,16 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      # NOTE: setup-shorebird@v1 has NO flutter-version input (its only
+      # valid inputs are cache + shorebird-version). The version MUST be
+      # installed by the explicit precache step below; without it,
+      # `shorebird flutter path --flutter-version 3.47.9` fails with
+      # exit 69 ("Flutter 3.47.9 is not installed").
       - uses: shorebirdtech/setup-shorebird@v1
         with:
           cache: true
-          flutter-version: 3.47.9
+      - name: Precache Shorebird Flutter 3.47.9
+        run: shorebird flutter precache --flutter-version 3.47.9
       - name: Put Shorebird Flutter on PATH
         run: |
           # setup-shorebird puts only `shorebird` on PATH; the managed
