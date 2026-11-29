@@ -7,9 +7,10 @@
 //      tools_fix_wave_test.dart's P0-2 group.)
 //   G2 Panel nizam: VE — a tool open hides the timeline and the
 //      stage GROWS; the drill-down swaps sections in one line
-//      (PIP + Precut). NS — the existing collapse model pinned
-//      (preview size invariant, dock stays). Photo — the toolbar
-//      ⇄ panel swap pinned.
+//      (PIP + Precut). NS — the collapse model pinned (preview
+//      size invariant; the dock clause was updated in v1.28.0:
+//      Point #42 swaps the dock for the tool's sub-bar). Photo —
+//      the toolbar ⇄ panel swap pinned.
 //   G3 Overflow: VE keyboard panels with a simulated keyboard
 //      inset — no render exception (Point #31).
 //   G4 Home: the "Works offline…" block is gone (Point #30).
@@ -421,7 +422,7 @@ void main() {
     }
 
     testWidgets('NS: tool open collapses the timeline, preview '
-        'size unchanged, dock stays', (tester) async {
+        'size unchanged, dock swaps to the sub-bar', (tester) async {
       final project = NewsProject.create()
         ..clipPaths = [
           '/tmp/tj_pro_v1150/a.png',
@@ -452,9 +453,12 @@ void main() {
       // …preview size invariant (Point #27)…
       expect(tester.getTopLeft(zone).dy, closeTo(topBefore, 0.5));
       expect(tester.getSize(zone).height, closeTo(heightBefore, 0.5));
-      // …and the dock is still at the bottom (siblings hidden
-      // behind the one open panel, per Point #29's model).
-      expect(find.byKey(const Key('makerToolLine')), findsOneWidget);
+      // …and the bottom slot swaps (Point #42, v1.28.0 —
+      // superseding this test's original "dock stays" clause
+      // from Point #29's model): the main tool line HIDES and
+      // the open tool's sub-bar takes the same slot.
+      expect(find.byKey(const Key('makerToolLine')), findsNothing);
+      expect(find.byKey(const Key('makerSubBar')), findsOneWidget);
       _noError(tester, 'Maker media panel open');
     });
 

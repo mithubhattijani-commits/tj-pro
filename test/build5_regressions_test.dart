@@ -104,6 +104,30 @@ Future<void> _openMakerTool(WidgetTester tester, String id) async {
   await _frames(tester);
 }
 
+/// Point #42 (v1.28.0): while a tool is open, the bottom slot
+/// carries the tool's section items instead of the main tool
+/// line — tap the section that owns the controls under test
+/// (the panel then shows ONLY that section).
+Future<void> _openSection(WidgetTester tester, String id) async {
+  final target = find.byKey(Key('makerSubBarItem-$id'));
+  for (var i = 0; i < 12; i++) {
+    if (target.evaluate().isNotEmpty) {
+      final rect = tester.getRect(target);
+      if (rect.left >= 48 && rect.right <= 345) break;
+    }
+    await tester.drag(
+      find.descendant(
+        of: find.byKey(const Key('makerSubBar')),
+        matching: find.byType(ListView),
+      ),
+      const Offset(-240, 0),
+    );
+    await tester.pump(const Duration(milliseconds: 60));
+  }
+  await tester.tap(target);
+  await _frames(tester);
+}
+
 /// The open panel's vertical scrollable.
 Finder _panelScrollable() => find.byWidgetPredicate(
       (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
@@ -247,6 +271,9 @@ void main() {
         'and they edit the preset', (tester) async {
       final preset = await pumpMaker(tester);
       await _openMakerTool(tester, 'template');
+      // Point #42: the absorbed controls live in the Studio
+      // section of the drilled panel.
+      await _openSection(tester, 'studio');
 
       // Preset selector shows the working preset's name.
       expect(find.text('${preset.name} preset'), findsOneWidget);
@@ -344,6 +371,8 @@ void main() {
         'editors, and they edit the preset', (tester) async {
       final preset = await pumpMaker(tester);
       await _openMakerTool(tester, 'ribbons');
+      // Point #42: the preset editors live in the Bands section.
+      await _openSection(tester, 'bands');
 
       await _scrollPanelTo(
         tester,

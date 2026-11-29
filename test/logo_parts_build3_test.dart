@@ -702,6 +702,24 @@ void main() {
       await frames(tester);
     }
 
+    /// Point #42 (v1.28.0): while a tool is open, the bottom
+    /// slot carries the tool's section items instead of the
+    /// main tool line — the parts dock lives in the Logo
+    /// panel's Parts section.
+    Future<void> openSection(WidgetTester tester, String id) async {
+      final target = find.byKey(Key('makerSubBarItem-$id'));
+      await tester.dragUntilVisible(
+        target,
+        find.descendant(
+          of: find.byKey(const Key('makerSubBar')),
+          matching: find.byType(ListView),
+        ),
+        const Offset(-60, 0),
+      );
+      await tester.tap(target);
+      await frames(tester);
+    }
+
     setUp(() async {
       SharedPreferences.setMockInitialValues({});
       tmp = await Directory.systemTemp.createTemp('logo_b3_widget');
@@ -760,6 +778,8 @@ void main() {
       ));
       await frames(tester);
       await openTool(tester, 'logo');
+      // Point #42: the parts dock lives in the Parts section.
+      await openSection(tester, 'parts');
 
       // --- (5) Logo tab: the Keying mazbooti slider writes
       // the scene. Default tab after opening is Hisay — go

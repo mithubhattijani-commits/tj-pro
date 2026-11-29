@@ -66,6 +66,30 @@ Future<void> _openTool(WidgetTester tester, String id) async {
   await _frames(tester);
 }
 
+/// Point #42 (v1.28.0): while a tool is open, the bottom slot
+/// carries the tool's section items instead of the main tool
+/// line — tap the section that owns the controls under test
+/// (the panel then shows ONLY that section).
+Future<void> _openSection(WidgetTester tester, String id) async {
+  final target = find.byKey(Key('makerSubBarItem-$id'));
+  for (var i = 0; i < 12; i++) {
+    if (target.evaluate().isNotEmpty) {
+      final rect = tester.getRect(target);
+      if (rect.left >= 48 && rect.right <= 345) break;
+    }
+    await tester.drag(
+      find.descendant(
+        of: find.byKey(const Key('makerSubBar')),
+        matching: find.byType(ListView),
+      ),
+      const Offset(-240, 0),
+    );
+    await tester.pump(const Duration(milliseconds: 60));
+  }
+  await tester.tap(target);
+  await _frames(tester);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -234,6 +258,8 @@ void main() {
       ..logoPartsSourcePath = logoFile.path;
     await pumpMaker(tester, preset: preset);
     await _openTool(tester, 'logo');
+    // Point #42: the cube controls live in the Cube section.
+    await _openSection(tester, 'cube');
     // View presets write the preset.
     await tester.ensureVisible(find.byKey(const Key('logoView-upar')));
     await tester.tap(find.byKey(const Key('logoView-upar')));
@@ -255,6 +281,8 @@ void main() {
     // Parts controls (element model): the dock is in work
     // order; the rotate switch lives in the Ghumao tab and
     // acts on the selected (first) part.
+    // Point #42: the parts tool lives in the Parts section.
+    await _openSection(tester, 'parts');
     await tester.ensureVisible(find.byKey(const Key('logoPartsTab-ghumao')));
     await tester.tap(find.byKey(const Key('logoPartsTab-ghumao')));
     await _frames(tester);
@@ -269,6 +297,8 @@ void main() {
     await _frames(tester);
     expect(find.byKey(const Key('logoPartsSaveButton')), findsOneWidget);
     // Permanent Logo section (not entitled -> manual payment info).
+    // Point #42: it is the Saved section of the drilled panel.
+    await _openSection(tester, 'saved');
     await tester.ensureVisible(
       find.byKey(const Key('permanentLogoRecheckButton')),
     );
@@ -284,6 +314,8 @@ void main() {
       (tester) async {
     final (_, project) = await pumpMaker(tester);
     await _openTool(tester, 'ticker');
+    // Point #42: the loop switch lives in the Motion section.
+    await _openSection(tester, 'motion');
     await tester.ensureVisible(find.byKey(const Key('tickerLoopSwitch')));
     expect(project.tickerLoop, isTrue);
     await tester.tap(find.byKey(const Key('tickerLoopSwitch')));
@@ -296,6 +328,8 @@ void main() {
       (tester) async {
     final (_, project) = await pumpMaker(tester);
     await _openTool(tester, 'audio');
+    // Point #42: ducking lives in the Music section.
+    await _openSection(tester, 'music');
     await tester.ensureVisible(find.byKey(const Key('audioDuckingSwitch')));
     expect(project.musicDucking, isTrue);
     await tester.tap(find.byKey(const Key('audioDuckingSwitch')));

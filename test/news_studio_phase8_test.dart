@@ -471,8 +471,13 @@ void main() {
       expect(effective.watermarkEnabled, isFalse);
       expect(effective.watermarkPosition, 'topLeft');
       expect(effective.watermarkSize, 0.2);
-      // And the project's own ticker still lands on the top ribbon.
-      expect(effective.topRibbon.text, 'Story ticker');
+      // Point #44b (v1.28.0): in the Final 3-Ribbon design the
+      // project's Urdu ticker lands on the URDU (middle)
+      // ribbon — the national scrolling ticker — and the top
+      // ribbon carries the headline. (This assertion pinned
+      // the pre-#44b top-ribbon mapping.)
+      expect(effective.urduRibbon.text, 'Story ticker');
+      expect(effective.topRibbon.text, 'Story headline');
     });
 
     // Build 7 (v1.5.9) repair: the original ran under the

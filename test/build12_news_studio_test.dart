@@ -106,6 +106,30 @@ Future<void> _openTool(WidgetTester tester, String id) async {
   await _frames(tester);
 }
 
+/// Point #42 (v1.28.0): while a tool is open, the bottom slot
+/// carries the tool's section items instead of the main tool
+/// line — tap the section that owns the controls under test
+/// (the panel then shows ONLY that section).
+Future<void> _openSection(WidgetTester tester, String id) async {
+  final target = find.byKey(Key('makerSubBarItem-$id'));
+  for (var i = 0; i < 12; i++) {
+    if (target.evaluate().isNotEmpty) {
+      final rect = tester.getRect(target);
+      if (rect.left >= 48 && rect.right <= 345) break;
+    }
+    await tester.drag(
+      find.descendant(
+        of: find.byKey(const Key('makerSubBar')),
+        matching: find.byType(ListView),
+      ),
+      const Offset(-240, 0),
+    );
+    await tester.pump(const Duration(milliseconds: 60));
+  }
+  await tester.tap(target);
+  await _frames(tester);
+}
+
 /// A tiny real PNG with a coloured square (a decodable logo).
 Future<File> _makeLogoPng(Directory dir) async {
   final recorder = ui.PictureRecorder();
@@ -658,6 +682,8 @@ void main() {
         'Store door (point #9a)', (tester) async {
       await pumpMaker(tester);
       await _openTool(tester, 'audio');
+      // Point #42: music + store live in the Music section.
+      await _openSection(tester, 'music');
       await tester.drag(
         find.byKey(const Key('makerPanel-audio')),
         const Offset(0, -300),
@@ -703,8 +729,9 @@ void main() {
       });
       await _frames(tester);
       await _openTool(tester, 'audio');
-      // The store section sits below the built-in chips —
-      // scroll the panel to it.
+      // Point #42: the store section lives in the Music
+      // section now — open it, then scroll to the item.
+      await _openSection(tester, 'music');
       await tester.drag(
         find.byKey(const Key('makerPanel-audio')),
         const Offset(0, -300),
@@ -733,6 +760,8 @@ void main() {
       final project = NewsProject.create();
       await pumpMaker(tester, project: project);
       await _openTool(tester, 'voice');
+      // Point #42: the music switches live in the Music section.
+      await _openSection(tester, 'music');
       await tester.drag(
         find.byKey(const Key('makerPanel-voice')),
         const Offset(0, -260),
@@ -757,7 +786,6 @@ void main() {
       await _openTool(tester, 'logo');
       expect(find.byKey(const Key('logoSourceToggle')), findsOneWidget);
       expect(find.byKey(const Key('logoPickButton')), findsOneWidget);
-      expect(find.byKey(const Key('logoRotateSwitch')), findsOneWidget);
       await tester.tap(find.text('Video logo'));
       await _frames(tester);
       expect(
@@ -765,6 +793,9 @@ void main() {
         findsOneWidget,
       );
       expect(find.byKey(const Key('logoStatusText')), findsOneWidget);
+      // Point #42: the rotate switch lives in the Cube section.
+      await _openSection(tester, 'cube');
+      expect(find.byKey(const Key('logoRotateSwitch')), findsOneWidget);
     });
 
     testWidgets('Captions panel: dynamic style chips write the '
@@ -772,6 +803,10 @@ void main() {
       final project = NewsProject.create();
       await pumpMaker(tester, project: project);
       await _openTool(tester, 'captions');
+      // The editor entry lives in the default Captions section.
+      expect(find.byKey(const Key('captionsButton')), findsOneWidget);
+      // Point #42: the dynamic style chips live in Style.
+      await _openSection(tester, 'style');
       final chip = find.byKey(const Key('captionDyn-bold_pop'));
       expect(chip, findsOneWidget);
       await tester.ensureVisible(chip);
@@ -779,7 +814,6 @@ void main() {
       await tester.tap(chip);
       await _frames(tester);
       expect(project.captionStyleId, 'bold_pop');
-      expect(find.byKey(const Key('captionsButton')), findsOneWidget);
     });
 
     testWidgets('Media panel: ONE unified picker entry '
@@ -801,6 +835,8 @@ void main() {
         '(point #14e)', (tester) async {
       await pumpMaker(tester);
       await _openTool(tester, 'tehreer');
+      // Point #42: the font picker lives in the Style section.
+      await _openSection(tester, 'style');
       final chip = find.byKey(const Key('fontChoice-jameel_kasheeda'));
       expect(chip, findsOneWidget);
       final label = tester.widget<Text>(

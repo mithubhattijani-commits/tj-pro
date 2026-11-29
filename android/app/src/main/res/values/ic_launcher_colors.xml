@@ -3,5 +3,5 @@
     <!-- Deep indigo sampled from the user's Jaani Studio icon
          artwork (just inside its own edges) — the adaptive-icon
          background colour (referenced only by the adaptive icon). -->
-    <color name="ic_launcher_background">#231254</color>
+    <color name="ic_launcher_background">#1965B9</color>
 </resources>

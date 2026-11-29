@@ -4,6 +4,15 @@
 // + adaptive foregrounds at the old safe-zone geometry), the adaptive
 // background colour was re-sampled from the new artwork, and the
 // manifest still points at the same @mipmap/ic_launcher.
+//
+// v1.27.0 (user order 2026-11-26 ~22:18 PKT): the set was regenerated
+// AGAIN from the user's new blue presentation artwork (canonical
+// branding-jaani-studio/jaani-studio-icon-v2.png — the tight
+// inner-square crop of the presented icon, full-bleed) in exactly
+// the same structure and safe-zone geometry, and the background
+// colour pin below was DELIBERATELY re-sampled to the new icon's
+// border average (#1965B9). This is a user-ordered icon change,
+// not a regression.
 
 import 'dart:io';
 
@@ -37,7 +46,7 @@ void main() {
       final colors = File(
         'android/app/src/main/res/values/ic_launcher_colors.xml',
       ).readAsStringSync();
-      expect(colors, contains('<color name="ic_launcher_background">#231254</color>'));
+      expect(colors, contains('<color name="ic_launcher_background">#1965B9</color>'));
     });
 
     test('adaptive icon config + manifest icon reference unchanged', () {
