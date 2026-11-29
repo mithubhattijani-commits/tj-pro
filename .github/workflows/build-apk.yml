@@ -77,9 +77,20 @@ jobs:
           # flag: these are release builds, signed with the same day-1
           # key (build.gradle.kts signs release with the tjpro
           # keystore, no shrinking, no compression).
+          # Shorebird always writes the single generic app-release.apk
+          # (it has no --output option and no per-ABI name) and overwrites
+          # it on every run — so copy it to its per-ABI name IMMEDIATELY
+          # after each release, before the next release overwrites it.
+          # Without this, Verify APKs and the Upload steps look for
+          # app-<abi>-release.apk files that were never created (run #283
+          # failed exactly there: "No such file or directory", exit 2).
           shorebird release android --artifact apk --target-platform android-arm --build-number 1051 --flutter-version 3.47.9 --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
           shorebird release android --artifact apk --target-platform android-arm64 --build-number 2051 --flutter-version 3.47.9 --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           shorebird release android --artifact apk --target-platform android-x64 --build-number 4051 --flutter-version 3.47.9 --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/app-x86_64-release.apk
+          ls -lh build/app/outputs/flutter-apk/app-*-release.apk
       - name: Verify APKs
         env:
           EXPECTED_SIGNER_SHA256: "1bdc8c53ba6e5bbb0ea3d6063475ab7e07550bbadbcbd51de19b879604589b37"
@@ -90,7 +101,16 @@ jobs:
           verify_one() {
             APK="$1"
             EXPECTED_CODE="$2"
+            LIB="$3"
             ls -la "$APK"
+            # ABI check: the APK must contain exactly this ABI's native
+            # libapp.so and no other ABI's (proves the renamed file really
+            # is its own ABI's build, not a fat or wrong-ABI APK — the
+            # Shorebird APKs are ~427-430 MB vs ~262 MB for the old
+            # flutter-built ones, so this is not a formality).
+            if ! unzip -l "$APK" | grep -qF "$LIB"; then echo "ERROR: $APK missing $LIB" >&2; exit 1; fi
+            LIBAPP_COUNT=$(unzip -l "$APK" | grep -c "libapp\.so" || true)
+            if [ "$LIBAPP_COUNT" -ne 1 ]; then echo "ERROR: $APK has $LIBAPP_COUNT libapp.so entries, expected exactly 1 (fat/wrong-ABI APK)" >&2; exit 1; fi
             md5sum "$APK"
             unzip -t "$APK" | tail -3
             "$AAPT2" dump badging "$APK" > badging.txt
@@ -104,9 +124,9 @@ jobs:
             if [ "$ACTUAL_DIGEST" != "$EXPECTED_SIGNER_SHA256" ]; then echo "SIGNER MISMATCH on $APK: got $ACTUAL_DIGEST want $EXPECTED_SIGNER_SHA256"; exit 1; fi
             echo "VERIFY OK: $APK versionCode=$EXPECTED_CODE versionName=1.32.0 signer matches TJ Pro day-1 key"
           }
-          verify_one build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk 1051
-          verify_one build/app/outputs/flutter-apk/app-arm64-v8a-release.apk 2051
-          verify_one build/app/outputs/flutter-apk/app-x86_64-release.apk 4051
+          verify_one build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk 1051 lib/armeabi-v7a/libapp.so
+          verify_one build/app/outputs/flutter-apk/app-arm64-v8a-release.apk 2051 lib/arm64-v8a/libapp.so
+          verify_one build/app/outputs/flutter-apk/app-x86_64-release.apk 4051 lib/x86_64/libapp.so
           echo "VERIFY OK: all 3 split APKs match package/version/SDKs/signer"
       - name: Upload APKs to Release
         env:
