@@ -12,11 +12,14 @@ library;
 
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
 import '../services/caption_styles.dart';
 import '../services/photo_pipeline.dart';
+import 'markup_tool.dart';
+import 'photo_expand_engine.dart';
 import 'photo_models.dart';
 
 /// The surface of the Photo Editor State that the split-out
@@ -41,6 +44,26 @@ abstract class PhotoEditorController {
   set activeOverlay(int value);
   String? get activePhotoTool;
   set activePhotoTool(String? value);
+  Future<void> applyAiOutpaint(PhotoExpandPadding padding);
+  Future<void> openRestoreSheet();
+  // v1.30.0: markup (lib/photo/markup_tool.dart) — vector
+  // annotations + SAM tap-to-select masks, drawn on the stage
+  // preview and baked by [applyMarkup].
+  MarkupMode get markupMode;
+  set markupMode(MarkupMode value);
+  Color get markupColor;
+  set markupColor(Color value);
+  double get markupStrokeWidth;
+  set markupStrokeWidth(double value);
+  String get markupText;
+  set markupText(String value);
+  List<MarkupAnnotation> get markupAnnotations;
+  List<ui.Image> get markupSamMasks;
+  MarkupAnnotation? get markupDraft;
+  set markupDraft(MarkupAnnotation? value);
+  bool get markupBusy;
+  Future<void> applyMarkup();
+  void clearMarkup();
   Future<void> addPipOverlay();
   void addSticker(String glyph);
   void addTextLayer();

@@ -4,7 +4,7 @@
 /// pill on the preview, ONE horizontal icon+label toolbar at the
 /// bottom (Canvas, Filter, Adjust, Effect, Background, Portrait,
 /// Sticker, Text, PIP, Remove, Enhance, Cutout, Doodle, Makeup,
-/// Crop, Expand, Frame, Rotate). Tapping a tool swaps the toolbar
+/// Crop, Expand, Outpaint, Restore, Markup, Frame, Rotate). Tapping a tool swaps the toolbar
 /// for that tool's panel (header = tool name + ✓); the preview
 /// stays visible and every control applies LIVE where the pipeline
 /// is non-destructive, or bakes through the undo history where it
@@ -25,6 +25,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -38,8 +39,11 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'markup_tool.dart';
+import 'photo_expand_engine.dart';
 import 'photo_models.dart';
 import 'photo_editor_controller.dart';
+import 'restore_tool.dart';
 import 'panels/adjust_panel.dart';
 import 'panels/background_panel.dart';
 import 'panels/canvas_panel.dart';
@@ -52,9 +56,12 @@ import 'panels/expand_panel.dart';
 import 'panels/filter_panel.dart';
 import 'panels/frame_panel.dart';
 import 'panels/makeup_panel.dart';
+import 'panels/markup_panel.dart';
+import 'panels/outpaint_panel.dart';
 import 'panels/pip_panel.dart';
 import 'panels/portrait_panel.dart';
 import 'panels/remove_panel.dart';
+import 'panels/restore_panel.dart';
 import 'panels/rotate_panel.dart';
 import 'panels/sticker_panel.dart';
 import 'panels/text_panels.dart';
@@ -233,12 +240,24 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
   String? _effectSel; // classic effect key, preview-only until Apply
   double _effectValue = 70; // 0..100
   // ---- Painting (Remove / Cutout eraser / Doodle) state ----
-  String? _paintMode; // remove | erase | doodle
+  String? _paintMode; // remove | erase | doodle | markup
   final List<StrokePath> _strokes = [];
   StrokePath? _currentStroke;
   double _brushSize = 0.08; // diameter, fraction of photo width
   bool _maskErase = false; // Remove panel's mask-eraser toggle
   Color _doodleColor = Colors.red;
+  // ---- v1.30.0 Markup state (lib/photo/markup_tool.dart) ----
+  MarkupMode _markupMode = MarkupMode.samSelect;
+  Color _markupColor = Colors.red;
+  double _markupStrokeWidth = 0.008; // fraction of shortest side
+  String _markupText = '';
+  final List<MarkupAnnotation> _markupAnnotations = [];
+  final List<ui.Image> _markupSamMasks = [];
+  MarkupAnnotation? _markupDraft;
+  Offset? _markupDragStart;
+  bool _markupBusy = false;
+  MobileSamSegmenter? _markupSegmenter;
+  String? _markupSamEncodedPath; // working file the embedding is for
   // ---- Makeup state ----
   String _makeupMode = 'lips'; // lips | blush
   Color _makeupColor = const Color(0xFFD81B60);
@@ -1108,6 +1127,224 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
         throw Exception('No result from the AI model.');
       }
       await _replaceWorkingBytes(out);
+    });
+  }
+
+  /// v1.30.0: AI Outpaint (LaMa) — grows the photo by [padding].
+  /// Free like the other ONNX pack tools: pack download dialog,
+  /// then [_runEnhance] (no coin gate — the _runOnnxOffThread
+  /// precedent). The engine runs on the UI isolate's caller here
+  /// because LaMa inference is already off-thread inside ORT;
+  /// the 512x512 net + feathered composite stay RAM-safe.
+  Future<void> _applyAiOutpaint(PhotoExpandPadding padding) async {
+    if (_workingFile == null || _busy) return;
+    final engine = PhotoExpandEngine(ModelPackService.instance);
+    try {
+      if (!await engine.isModelReady()) {
+        final ok = await _ensurePackWithDialog(
+          PhotoExpandEngine.modelPackId,
+        );
+        if (!ok) {
+          _fail(
+            ModelPackService.describeFailure(
+              ModelPackService.instance.lastFailure,
+            ),
+          );
+          return;
+        }
+      }
+      await _runEnhance('AI Outpaint', () async {
+        final out = await engine.expandImage(
+          sourceFile: _workingFile!,
+          padding: padding,
+        );
+        await _replaceWorkingBytes(out);
+      });
+    } finally {
+      engine.dispose();
+    }
+  }
+
+  /// v1.30.0: opens the Restore & Colorize sheet (GFPGAN face
+  /// restore + DDColor colorize). The sheet owns its own model
+  /// download + progress; its result replaces the working file
+  /// (undoable like any other edit).
+  Future<void> _openRestoreSheet() async {
+    final file = _workingFile;
+    if (file == null || _busy) return;
+    final engine = PhotoRestoreEngine(ModelPackService.instance);
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (ctx) => PhotoRestoreSheet(
+          engine: engine,
+          imageFile: file,
+          onResultReady: (bytes) {
+            unawaited(_replaceWorkingBytes(bytes));
+          },
+        ),
+      );
+    } finally {
+      engine.dispose();
+    }
+  }
+
+  /// v1.30.0: bakes the markup annotations + SAM masks into the
+  /// photo at full resolution (MarkupRenderer.exportExact — the
+  /// SAME painter as the stage preview, so preview == export),
+  /// then clears them. Free (vector compositing, no model).
+  Future<void> _applyMarkup() async {
+    if (_workingFile == null || _busy) return;
+    if (_markupAnnotations.isEmpty && _markupSamMasks.isEmpty) return;
+    final annotations = List<MarkupAnnotation>.of(_markupAnnotations);
+    final masks = List<ui.Image>.of(_markupSamMasks);
+    await _runEnhance('Applying markup', () async {
+      final bytes = await _workingFile!.readAsBytes();
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      final base = frame.image;
+      try {
+        final out = await MarkupRenderer.exportExact(
+          baseImage: base,
+          samMasks: masks,
+          annotations: annotations,
+        );
+        await _replaceWorkingBytes(out);
+      } finally {
+        base.dispose();
+      }
+      if (mounted) {
+        setState(() {
+          _markupAnnotations.clear();
+          _markupSamMasks.clear();
+          _markupDraft = null;
+        });
+      }
+    });
+  }
+
+  void _clearMarkup() {
+    setState(() {
+      _markupAnnotations.clear();
+      _markupSamMasks.clear();
+      _markupDraft = null;
+      _markupDragStart = null;
+    });
+  }
+
+  /// Ensures the MobileSAM segmenter is loaded AND has encoded
+  /// the CURRENT working file (embedding cached per file — a
+  /// tap after an edit re-encodes). Returns false + a status
+  /// note when the pack is not available.
+  Future<bool> _ensureMarkupSamReady() async {
+    final file = _workingFile;
+    if (file == null) return false;
+    if (_markupSegmenter != null &&
+        _markupSamEncodedPath == file.path) {
+      return true;
+    }
+    if (!await ModelPackService.instance
+        .isReady(MobileSamSegmenter.modelPackId)) {
+      final ok = await _ensurePackWithDialog(
+        MobileSamSegmenter.modelPackId,
+      );
+      if (!ok) {
+        _fail(
+          ModelPackService.describeFailure(
+            ModelPackService.instance.lastFailure,
+          ),
+        );
+        return false;
+      }
+    }
+    try {
+      _markupSegmenter ??=
+          MobileSamSegmenter(ModelPackService.instance);
+      final image = await _decodeWorking();
+      await _markupSegmenter!.encodeImage(image);
+      _markupSamEncodedPath = file.path;
+      return true;
+    } catch (e) {
+      _fail('Smart select failed: $e');
+      return false;
+    }
+  }
+
+  /// SAM tap: segments the object under [tapNorm] (0..1 in the
+  /// photo's coordinates) and adds its highlight mask.
+  Future<void> _markupSegmentAt(Offset tapNorm) async {
+    if (_workingFile == null || _markupBusy) return;
+    setState(() {
+      _markupBusy = true;
+      _status = 'Smart select…';
+    });
+    try {
+      final ok = await _ensureMarkupSamReady();
+      if (!ok || !mounted) return;
+      final image = await _decodeWorking();
+      final mask = await _markupSegmenter!.segmentAtPoint(
+        tapNorm: tapNorm,
+        outWidth: image.width,
+        outHeight: image.height,
+        tintColor: _markupColor,
+      );
+      if (mask != null && mounted) {
+        setState(() => _markupSamMasks.add(mask));
+      } else if (mounted) {
+        _fail('Nothing found there — try tapping the object itself.');
+      }
+    } catch (e) {
+      _fail('Smart select failed: $e');
+    } finally {
+      if (mounted) setState(() => _markupBusy = false);
+    }
+  }
+
+  /// Markup drag start: SAM mode taps to select; every other mode
+  /// starts a drag annotation (arrow / box / highlight / text).
+  void _markupPaintStart(Offset n) {
+    if (_markupMode == MarkupMode.samSelect) {
+      unawaited(_markupSegmentAt(n));
+      return;
+    }
+    setState(() {
+      _markupDragStart = n;
+      _markupDraft = MarkupAnnotation(
+        mode: _markupMode,
+        startNorm: n,
+        endNorm: n,
+        color: _markupColor,
+        strokeWidthNorm: _markupStrokeWidth,
+        text: _markupMode == MarkupMode.text ? _markupText : null,
+      );
+    });
+  }
+
+  void _markupPaintUpdate(Offset n) {
+    final start = _markupDragStart;
+    final draft = _markupDraft;
+    if (start == null || draft == null) return;
+    setState(() {
+      _markupDraft = MarkupAnnotation(
+        mode: draft.mode,
+        startNorm: start,
+        endNorm: n,
+        color: draft.color,
+        strokeWidthNorm: draft.strokeWidthNorm,
+        text: draft.text,
+      );
+    });
+  }
+
+  void _markupPaintEnd() {
+    final draft = _markupDraft;
+    if (draft == null) return;
+    setState(() {
+      _markupAnnotations.add(draft);
+      _markupDraft = null;
+      _markupDragStart = null;
     });
   }
 
@@ -2037,8 +2274,18 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
         _paintMode = 'remove';
       } else if (key == 'doodle') {
         _paintMode = 'doodle';
+      } else if (key == 'markup') {
+        _paintMode = 'markup';
       } else if (key != 'cutout') {
         _paintMode = null;
+      }
+      // v1.30.0: markup belongs to its tool — switching away
+      // discards un-applied annotations, like strokes (see above).
+      if (key != 'markup') {
+        _markupAnnotations.clear();
+        _markupSamMasks.clear();
+        _markupDraft = null;
+        _markupDragStart = null;
       }
       if (key == 'text') {
         if (_layers.isEmpty) {
@@ -2178,6 +2425,12 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
         return CropPanel(this);
       case 'expand':
         return ExpandPanel(this);
+      case 'outpaint':
+        return OutpaintPanel(this);
+      case 'restore':
+        return RestorePanel(this);
+      case 'markup':
+        return MarkupPanel(this);
       case 'frame':
         return FramePanel(this);
       case 'rotate':
@@ -2215,6 +2468,11 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
       (local.dx / size.width).clamp(0.0, 1.0),
       (local.dy / size.height).clamp(0.0, 1.0),
     );
+    // v1.30.0: markup drags/taps belong to the markup tool.
+    if (_activePhotoTool == 'markup') {
+      _markupPaintStart(n);
+      return;
+    }
     if (_paintMode == 'remove' && _maskErase) {
       _eraseMaskNear(n);
       return;
@@ -2234,6 +2492,11 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
       (local.dx / size.width).clamp(0.0, 1.0),
       (local.dy / size.height).clamp(0.0, 1.0),
     );
+    // v1.30.0: markup drag updates the draft annotation.
+    if (_activePhotoTool == 'markup') {
+      _markupPaintUpdate(n);
+      return;
+    }
     if (_paintMode == 'remove' && _maskErase) {
       _eraseMaskNear(n);
       return;
@@ -2244,6 +2507,11 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
   }
 
   void _paintEnd() {
+    // v1.30.0: markup drag commits the draft annotation.
+    if (_activePhotoTool == 'markup') {
+      _markupPaintEnd();
+      return;
+    }
     final cur = _currentStroke;
     if (cur == null) return;
     setState(() {
@@ -2279,6 +2547,9 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
     ('makeup', 'Makeup', Icons.brush),
     ('crop', 'Crop', Icons.crop),
     ('expand', 'Expand', Icons.open_in_full),
+    ('outpaint', 'Outpaint', Icons.auto_awesome_mosaic),
+    ('restore', 'Restore', Icons.face_retouching_natural),
+    ('markup', 'Markup', Icons.draw),
     ('frame', 'Frame', Icons.border_outer),
     ('rotate', 'Rotate', Icons.rotate_right),
   ];
@@ -2594,6 +2865,53 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
 
   @override
   Future<void> applyExpand() => _applyExpand();
+
+  @override
+  Future<void> applyAiOutpaint(PhotoExpandPadding padding) =>
+      _applyAiOutpaint(padding);
+
+  @override
+  Future<void> openRestoreSheet() => _openRestoreSheet();
+
+  @override
+  MarkupMode get markupMode => _markupMode;
+  @override
+  set markupMode(MarkupMode value) => _markupMode = value;
+
+  @override
+  Color get markupColor => _markupColor;
+  @override
+  set markupColor(Color value) => _markupColor = value;
+
+  @override
+  double get markupStrokeWidth => _markupStrokeWidth;
+  @override
+  set markupStrokeWidth(double value) => _markupStrokeWidth = value;
+
+  @override
+  String get markupText => _markupText;
+  @override
+  set markupText(String value) => _markupText = value;
+
+  @override
+  List<MarkupAnnotation> get markupAnnotations => _markupAnnotations;
+
+  @override
+  List<ui.Image> get markupSamMasks => _markupSamMasks;
+
+  @override
+  MarkupAnnotation? get markupDraft => _markupDraft;
+  @override
+  set markupDraft(MarkupAnnotation? value) => _markupDraft = value;
+
+  @override
+  bool get markupBusy => _markupBusy;
+
+  @override
+  Future<void> applyMarkup() => _applyMarkup();
+
+  @override
+  void clearMarkup() => _clearMarkup();
 
   @override
   Future<void> applyFrame() => _applyFrame();

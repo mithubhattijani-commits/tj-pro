@@ -542,8 +542,8 @@ class ToolRows {
   /// ELEMENT row (PIP selected): scoped to the ops that are real
   /// for our single-inset PIP model — source / edit / delete /
   /// Switch back to the main track / Mask / Blend / Opacity / Ease.
-  /// (InShot's fuller element row also trims/speeds the element;
-  /// our PIP has no trim/speed model — PARTIAL, see the report.)
+  /// v1.30.0: the PIP element now HAS a trim/speed model (PIP
+  /// panel › Trim & speed), applied at export.
   Widget elementToolRow() {
     return _toolRowShell('video-element-row', [
       _toolRowItem(

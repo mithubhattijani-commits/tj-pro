@@ -176,6 +176,9 @@ extension PhotoPanelHelpers on PhotoEditorController {
       'makeup': 'Makeup',
       'crop': 'Crop',
       'expand': 'Expand',
+      'outpaint': 'AI Outpaint',
+      'restore': 'Restore',
+      'markup': 'Markup',
       'frame': 'Frame',
       'rotate': 'Rotate',
     };
