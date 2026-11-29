@@ -482,6 +482,31 @@ class TtsStudioService {
       '${voice.id}_$lang${controls.cacheSuffix}'
       '${music ? '|music' : ''}|$format|${text.length}_${_hash(text)}';
 
+  /// Whether the exact [text] + voice + controls + music + format
+  /// is already cached (0 new proxy calls). Used to decide the
+  /// charge BEFORE generating — mirroring GeminiVoiceService.
+  /// hasCachedVoice — so a cached voice is never charged for.
+  Future<bool> hasCached(
+    String text, {
+    required StudioVoice voice,
+    String? lang,
+    TtsControls controls = const TtsControls(),
+    bool music = false,
+    String format = 'wav',
+  }) async {
+    final clean = text.trim();
+    if (clean.isEmpty) return false;
+    try {
+      final resolvedLang = lang ?? GeminiVoiceService.detectLang(clean);
+      final dir = await _cacheDir();
+      final key = _cacheKey(clean, voice, resolvedLang, controls, music, format);
+      final file = File(p.join(dir.path, '$key.$format'));
+      return await file.exists() && (await file.length()) > 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
   // ---- Full generation ----
 
   /// Generates [text] with [voice] into ONE audio file.
@@ -550,7 +575,13 @@ class TtsStudioService {
       fellBackToGemini = fellBackToGemini || gen.fellBackToGemini;
       parts.add(gen);
     }
-    await _voiceService.recordUsage(chunks.length);
+    // Only the chunks actually served by Gemini count against the
+    // shared 5/day cap: Edge-served chunks (MP3) are free, so a
+    // Gemini outage must not exhaust the user's cap on free voices.
+    final geminiChunks = parts.where((g) => g.ext == 'wav').length;
+    if (geminiChunks > 0) {
+      await _voiceService.recordUsage(geminiChunks);
+    }
 
     final joined = await _joinParts(parts);
     final controlsIgnored =
@@ -638,9 +669,11 @@ class TtsStudioService {
 
   /// Plays a short sample in [voice]'s real voice. One short proxy
   /// call per voice per install, cached locally under `tts_previews/`
-  /// — it DOES count against the 5/day cap the first time (the
-  /// screen says so). Throws [TtsStudioCapException] when the cap
-  /// cannot cover even this one request.
+  /// — it DOES count against the daily Gemini cap the first time
+  /// when Gemini serves it (an Edge-served preview is free and
+  /// counts nothing). The screen says so. Throws
+  /// [TtsStudioCapException] when the cap cannot cover even this
+  /// one request.
   Future<Uint8List> previewVoice(
     StudioVoice voice, {
     http.Client? client,
@@ -663,7 +696,13 @@ class TtsStudioService {
       lang: 'ur',
       client: client,
     );
-    await _voiceService.recordUsage(1);
+    // Only a Gemini-served preview (wav) counts against the shared
+    // Gemini cap — an Edge-served preview (mp3) is free, same rule
+    // as generate(). Charging unconditionally burned 1 of the daily
+    // cap for a free voice.
+    if (gen.ext == 'wav') {
+      await _voiceService.recordUsage(1);
+    }
     var bytes = gen.bytes;
     if (gen.ext == 'mp3') {
       bytes = await convertAudioBytes(bytes, fromExt: 'mp3', toExt: 'wav');

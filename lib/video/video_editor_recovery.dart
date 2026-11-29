@@ -112,6 +112,8 @@ class VideoEditorSession {
         'volume': clip.volume,
         'muted': clip.muted,
         'detachedAudioPath': clip.detachedAudioPath,
+        'disabled': clip.disabled,
+        'colorLabel': clip.colorLabel,
         // v1.17.0 G5: a stabilization bake must survive an
         // editor reopen — re-rendering it would defeat the
         // apply-time bake entirely.
@@ -150,6 +152,9 @@ class VideoEditorSession {
     clip.kbZoomIn = map['kbZoomIn'] != false;
     clip.volume = d('volume', 1);
     clip.muted = map['muted'] == true;
+    clip.disabled = map['disabled'] == true;
+    final label = map['colorLabel'];
+    clip.colorLabel = label is num ? label.toInt().clamp(0, 6) : 0;
     final detached = map['detachedAudioPath'];
     clip.detachedAudioPath = detached is String ? detached : null;
     final stabPath = map['stabBakedPath'];

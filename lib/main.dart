@@ -45,6 +45,7 @@ import 'widgets/banner_ad_widget.dart';
 import 'widgets/help_whatsapp_button.dart';
 import 'widgets/hero_aspect.dart';
 import 'widgets/update_ui.dart';
+import 'widgets/engines_screen.dart';
 import 'widgets/tools_prep_screen.dart';
 
 /// Shared Remote Config instance: fetched once at startup; the home
@@ -1359,7 +1360,30 @@ class _HomeScreenState extends State<HomeScreen> {
                             ],
                           ),
                           const SizedBox(height: 18),
-                          // Point #30 (user order, v1.15.0): the
+                          // Engines (audit 2026-11-29, user request):
+                          // the AI-model manager — every engine with
+                          // its size + downloaded status and a manual
+                          // download. The tools still auto-download
+                          // what they need; this is the manual option.
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: _smallButton(
+                                  icon: Icons.memory,
+                                  tint: const Color(0xFF00ACC1),
+                                  title: 'Engines',
+                                  subtitle: 'AI models • download & status',
+                                  onTap: () =>
+                                      _open(const EnginesScreen()),
+                                ),
+                              ),
+                              const Expanded(child: SizedBox.shrink()),
+                              const Expanded(child: SizedBox.shrink()),
+                              const Expanded(child: SizedBox.shrink()),
+                            ],
+                          ),
+                          const SizedBox(height: 18),
                           // "Works offline…" paragraph that used to
                           // sit here is REMOVED for good.
                           // Remote Config sponsored ad card (only

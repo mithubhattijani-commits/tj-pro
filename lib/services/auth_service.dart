@@ -5,6 +5,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../app_config.dart';
+import 'pro_service.dart';
 import 'supabase_service.dart';
 
 /// Login for TJ Pro News Studio (Magic Box pattern, v1).
@@ -109,10 +110,16 @@ class AuthService {
     return SupabaseService.ensureAnonymousSession();
   }
 
-  /// Sign out of Supabase (and Google, best-effort). Clears [isAdmin].
-  /// Never throws.
+  /// Sign out of Supabase (and Google, best-effort). Clears [isAdmin]
+  /// and the cached Pro grant, so a signed-out session never keeps
+  /// another user's Pro. Never throws.
   static Future<void> signOut() async {
     isAdmin.value = false;
+    try {
+      await ProService.instance.clearCachedGrant();
+    } catch (_) {
+      // Best-effort; the grant is cleared in-memory regardless.
+    }
     try {
       await SupabaseService.signOut();
     } catch (_) {

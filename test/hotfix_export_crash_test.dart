@@ -69,6 +69,73 @@ void main() {
         copyCmd,
       );
     });
+
+    test('intermediate pass encodes ultrafast at the same CRF', () {
+      expect(
+        FfmpegService.applyEncodePolicy(
+          cmd,
+          threads: 0,
+          preset: 'veryfast',
+          intermediate: true,
+        ),
+        '-y -i in.mp4 -c:v libx264 -preset ultrafast '
+        '-crf 23 -c:a aac out.mp4',
+      );
+    });
+
+    test('intermediate keeps the thread cap', () {
+      expect(
+        FfmpegService.applyEncodePolicy(
+          cmd,
+          threads: 6,
+          preset: 'veryfast',
+          intermediate: true,
+        ),
+        '-y -i in.mp4 -c:v libx264 -threads 6 -preset ultrafast '
+        '-crf 23 -c:a aac out.mp4',
+      );
+    });
+
+    test('intermediate wins over the LOW superfast preset', () {
+      expect(
+        FfmpegService.applyEncodePolicy(
+          cmd,
+          threads: 2,
+          preset: 'superfast',
+          intermediate: true,
+        ),
+        '-y -i in.mp4 -c:v libx264 -threads 2 -preset ultrafast '
+        '-crf 23 -c:a aac out.mp4',
+      );
+    });
+
+    test('intermediate bitrate token keeps its bitrate', () {
+      const brCmd = '-y -i in.mp4 -c:v libx264 -preset veryfast '
+          '-b:v 5000k -maxrate 7500k out.mp4';
+      expect(
+        FfmpegService.applyEncodePolicy(
+          brCmd,
+          threads: 4,
+          preset: 'veryfast',
+          intermediate: true,
+        ),
+        '-y -i in.mp4 -c:v libx264 -threads 4 -preset ultrafast '
+        '-b:v 5000k -maxrate 7500k out.mp4',
+      );
+    });
+
+    test('intermediate leaves copy commands untouched', () {
+      const copyCmd = '-y -i in.mp4 -c:v copy -c:a copy out.mp4';
+      expect(
+        FfmpegService.applyEncodePolicy(
+          copyCmd,
+          threads: 4,
+          preset: 'veryfast',
+          intermediate: true,
+        ),
+        copyCmd,
+      );
+    });
   });
 
   group('PerformanceConfig encode policy per tier', () {

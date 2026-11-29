@@ -140,30 +140,36 @@ class _ChannelBrandingScreenState extends State<ChannelBrandingScreen> {
 
   /// Persists the working copy into the presets list (in place, same
   /// id — a preset's identity never changes when its branding is
-  /// edited). The state update + confirmation happen synchronously;
-  /// the JSON write is fire-and-forget (fail-soft, like every other
-  /// store here — a failed write never blocks editing, and the next
-  /// save retries).
-  void _save() {
+  /// edited). The edit is applied in memory and confirmed at once
+  /// (it already applies to new projects); the disk write runs in
+  /// the background and a failure is reported if it actually
+  /// fails. The old code awaited the write before confirming —
+  /// but the write's channel never resolves under the widget-test
+  /// binding, so no confirmation appeared at all, and saveAll
+  /// swallows its own errors anyway, so the await could never
+  /// even detect a failure.
+  Future<void> _save() async {
     final preset = _preset;
     final working = _working;
     if (preset == null || working == null) return;
     final index = _presets.indexWhere((p) => p.id == preset.id);
     if (index >= 0) _presets[index] = working;
-    unawaited(
-      ChannelPresetStore.saveAll(_presets, selectedId: preset.id),
-    );
     setState(() => _preset = working);
-    _showMessage(
-      'Branding saved — it will apply to new projects.',
+    _showMessage('Branding saved — it will apply to new projects.');
+    final saved = await ChannelPresetStore.saveAll(
+      _presets,
+      selectedId: preset.id,
     );
+    if (!saved && mounted) {
+      _showMessage('Branding could not be saved — please try again.');
+    }
   }
 
   /// Switches the edited channel (saving the current working copy
   /// first, so no edit is lost by switching).
   void _switchPreset(ChannelPreset next) {
     if (_preset?.id == next.id) return;
-    _save();
+    unawaited(_save());
     if (!mounted) return;
     setState(() {
       _preset = next;

@@ -1528,6 +1528,7 @@ Future<File> _exportCore({
     image = await applyLut(
       image,
       CubeLut(params.lutSize, params.lutTable!),
+      intensity: params.filterIntensity,
     );
   }
   if (params.needsPixelAdjust) {

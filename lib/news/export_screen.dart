@@ -118,7 +118,16 @@ class _ExportScreenState extends State<ExportScreen> {
   @override
   void initState() {
     super.initState();
-    _settings = ExportSettings(quality: widget.initialQuality.clamp(0, 2));
+    // The Maker's aspect is the starting aspect: a project
+    // switched to landscape in the Maker exports landscape unless
+    // the user changes it here (audit 2026-11-29 — the screen
+    // used to always start at 9:16, so a landscape project still
+    // exported portrait unless the user re-picked it here).
+    final aspect = widget.project.aspect;
+    _settings = ExportSettings(
+      quality: widget.initialQuality.clamp(0, 2),
+      aspect: aspect == '16:9' || aspect == '1:1' ? aspect : '9:16',
+    );
   }
 
   double? get _durationSec =>

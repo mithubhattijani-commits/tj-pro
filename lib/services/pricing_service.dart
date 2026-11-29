@@ -35,6 +35,8 @@
 /// ~/workspace/tj-pro-build/PRICING-KEYS.md.
 library;
 
+import 'package:flutter/foundation.dart';
+
 import 'coin_service.dart';
 import 'pro_service.dart';
 import 'remote_config_service.dart';
@@ -186,10 +188,23 @@ class PricingService {
 
   /// The spec for [key] exactly as configured: an ABSENT key is
   /// FREE (the system-wide rule — a feature with no configured
-  /// price can never be locked by accident).
+  /// price can never be locked by accident). The fail-open is
+  /// DELIBERATE, but it is now LOUD: an absent key is logged
+  /// once per key per launch, so a typo'd or missing config
+  /// entry shows up in diagnostics instead of silently making
+  /// a paid feature free forever.
+  static final Set<String> _absentKeyWarned = <String>{};
+
   static PriceSpec spec(String key, {RemoteConfig? config}) {
     final RemoteConfig cfg = config ?? RemoteConfigService.instance.config;
-    if (!cfg.prices.containsKey(key)) return PriceSpec.free;
+    if (!cfg.prices.containsKey(key)) {
+      if (_absentKeyWarned.add(key)) {
+        debugPrint('[TJPro][pricing] no price configured for "$key" — '
+            'treating as FREE (fail-open by design; add the key to '
+            'remote config if this should charge).');
+      }
+      return PriceSpec.free;
+    }
     return PriceSpec.parse(cfg.prices[key]);
   }
 

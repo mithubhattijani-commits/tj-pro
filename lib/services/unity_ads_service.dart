@@ -30,7 +30,14 @@ class UnityAdsService {
 
   static bool _initialized = false;
   static bool _initFailed = false;
-  static bool _initStarted = false;
+
+  /// The in-flight init attempt, shared by every caller: a second
+  /// call while init is running awaits the SAME future instead of
+  /// returning immediately and then reading `isInitialized == false`
+  /// (audit fix: main() fires init fire-and-forget, and a rewarded
+  /// ad attempt that awaited the old no-op init could spuriously
+  /// report "Could not load the ad" while init was still in flight).
+  static Future<void>? _initFuture;
 
   /// Whether the SDK initialized successfully.
   static bool get isInitialized => _initialized;
@@ -71,11 +78,26 @@ class UnityAdsService {
   }
 
   /// Initialize the Unity Ads SDK. Safe to call once at app startup;
-  /// subsequent calls are no-ops. Never throws, never blocks startup
+  /// concurrent callers share the one in-flight attempt. A failed
+  /// attempt is NOT latched for the session — the next call retries
+  /// (a transient network blip at cold start used to disable ads
+  /// for the whole session). Never throws, never blocks startup
   /// for more than ~10s.
   static Future<void> init() async {
-    if (_initialized || _initFailed || _initStarted) return;
-    _initStarted = true;
+    if (_initialized) return;
+    final Future<void>? inFlight = _initFuture;
+    if (inFlight != null) return inFlight;
+    _initFailed = false;
+    final Future<void> attempt = _initImpl();
+    _initFuture = attempt;
+    try {
+      await attempt;
+    } finally {
+      if (_initFuture == attempt) _initFuture = null;
+    }
+  }
+
+  static Future<void> _initImpl() async {
     if (!AppConfig.unityAdsEnabled) return;
     try {
       final completer = Completer<void>();

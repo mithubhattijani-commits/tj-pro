@@ -13,6 +13,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -28,6 +29,15 @@ class FeedbackService {
 
   /// SharedPreferences key for the unsent draft.
   static const String draftPrefsKey = 'tjpro_feedback_draft_v1';
+
+  /// SharedPreferences key for the persisted queue of reports that
+  /// failed to send (offline, table missing). CrashReporter has
+  /// the same pattern for crash reports; feedback used to return
+  /// false and silently drop the report once the screen closed.
+  static const String queuePrefsKey = 'tjpro_feedback_queue_v1';
+
+  /// Cap on queued unsent reports (oldest dropped first).
+  static const int maxQueuedReports = 20;
 
   static const Duration _sendTimeout = Duration(seconds: 15);
 
@@ -59,7 +69,9 @@ class FeedbackService {
   }
 
   /// Sends one report. Returns true only when the row was
-  /// accepted. Never throws.
+  /// accepted. Never throws. A failed send is QUEUED on disk
+  /// (not dropped) and retried by [flushQueued]; a successful
+  /// send also flushes any older queued reports.
   static Future<bool> send({
     required String message,
     required String diagnostics,
@@ -72,6 +84,26 @@ class FeedbackService {
       );
       final override = sendOverride;
       if (override != null) return await override(row);
+      if (!SupabaseService.isInitialized) {
+        await _enqueue(row);
+        return false;
+      }
+      final ok = await _insertRow(row);
+      if (!ok) {
+        await _enqueue(row);
+        return false;
+      }
+      unawaited(flushQueued());
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// One insert attempt. Returns false (never throws) when the
+  /// table is missing, Supabase is down, or the call times out.
+  static Future<bool> _insertRow(Map<String, dynamic> row) async {
+    try {
       if (!SupabaseService.isInitialized) return false;
       await SupabaseService.client
           .from(table)
@@ -80,6 +112,81 @@ class FeedbackService {
       return true;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Retries every queued report, oldest first; sent rows are
+  /// dropped, still-failing rows stay queued. Never throws.
+  /// Returns the number of reports delivered.
+  static Future<int> flushQueued() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(queuePrefsKey);
+      if (raw == null || raw.isEmpty) return 0;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) {
+        await prefs.remove(queuePrefsKey);
+        return 0;
+      }
+      final rows = decoded
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+      var sent = 0;
+      final remaining = <Map<String, dynamic>>[];
+      for (final row in rows) {
+        if (await _insertRow(row)) {
+          sent++;
+        } else {
+          remaining.add(row);
+        }
+      }
+      if (remaining.isEmpty) {
+        await prefs.remove(queuePrefsKey);
+      } else {
+        await prefs.setString(queuePrefsKey, jsonEncode(remaining));
+      }
+      return sent;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Number of reports waiting in the queue (0 on any error).
+  static Future<int> queuedCount() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(queuePrefsKey);
+      if (raw == null || raw.isEmpty) return 0;
+      final decoded = jsonDecode(raw);
+      return decoded is List ? decoded.length : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  static Future<void> _enqueue(Map<String, dynamic> row) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(queuePrefsKey);
+      final List<Map<String, dynamic>> rows = <Map<String, dynamic>>[];
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          rows.addAll(
+            decoded
+                .whereType<Map>()
+                .map((m) => Map<String, dynamic>.from(m)),
+          );
+        }
+      }
+      rows.add(row);
+      while (rows.length > maxQueuedReports) {
+        rows.removeAt(0);
+      }
+      await prefs.setString(queuePrefsKey, jsonEncode(rows));
+    } catch (_) {
+      // A lost queue entry is a nuisance, never a crash.
     }
   }
 

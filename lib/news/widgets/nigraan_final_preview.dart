@@ -260,11 +260,21 @@ class NigraanFinalPreview extends StatelessWidget {
     this.reporterName,
     this.reporterFontFamily,
     this.logoRotate = true,
+    this.aspectRatio = 9 / 16,
   });
 
   final ChannelPreset preset;
   final bool fontReady;
   final double height;
+
+  /// Frame aspect (width / height) this preview lays out for:
+  /// 9/16 portrait (default — every existing caller) or 16/9
+  /// landscape (News Maker aspect switch). The width, the
+  /// ParityGeometry reference frame (1080×1920 portrait,
+  /// 1920×1080 landscape) and the scale factors all follow it,
+  /// so the ribbons/ticker/logo land where the export renders
+  /// them at the same aspect.
+  final double aspectRatio;
 
   /// v1.5.0 (#33): per-project MANUAL element overrides (News
   /// Maker). DEFAULTS PRESERVED: the default empty map makes
@@ -323,12 +333,15 @@ class NigraanFinalPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final h = height;
-    final w = h * 9 / 16;
-    // Parity fractions at preview scale (reference 1080x1920).
+    final w = h * aspectRatio;
+    final landscape = aspectRatio >= 1;
+    // Parity fractions at preview scale (reference 1080×1920
+    // portrait, 1920×1080 landscape — ParityGeometry's own
+    // portrait/landscape branches follow the same split).
     final isFinal3 = preset.finalIs3Ribbon;
     final g = ParityGeometry(
-      1080,
-      1920,
+      landscape ? 1920 : 1080,
+      landscape ? 1080 : 1920,
       variant: isFinal3 ? ParityVariant.final3 : ParityVariant.classic2,
       overrides: elementOverrides,
       tickerSpeedFactor: preset.tickerSpeedFactor,
@@ -353,8 +366,8 @@ class NigraanFinalPreview extends StatelessWidget {
         : (ChannelPreset.fromJson(preset.toJson())
           ..watermarkSize =
               (preset.watermarkSize * overlayOv.scale).clamp(0.05, 0.30));
-    final scaleW = w / 1080;
-    final scaleH = h / 1920;
+    final scaleW = w / (landscape ? 1920 : 1080);
+    final scaleH = h / (landscape ? 1080 : 1920);
     final ribbonH = (g.ribbonH * scaleH).clamp(22.0, 200.0);
     // Final3 stack heights at preview scale (same fractions).
     final f3TopH = (g.f3TopH * scaleH).clamp(12.0, 200.0);

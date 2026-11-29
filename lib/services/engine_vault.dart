@@ -525,7 +525,14 @@ class VaultPlanner {
 
         // ------------------------------------------------------
         // CASE 3: Installed version is newer.
-        // Never downgrade.
+        // Never downgrade — and that INCLUDES repair: the planner
+        // can only supply THIS pack's (older) files, so "repairing"
+        // a newer install's damaged files would silently replace
+        // them with older versions — a partial downgrade. Keep is
+        // the honest action (pinned by engine_vault_gemini_test
+        // d/d2); a newer install with damaged files needs the
+        // NEWER pack, which the planner does not have. The damage
+        // is logged so it is visible instead of silently kept.
         // ------------------------------------------------------
 
         if (installed.version > pack.version) {
@@ -534,7 +541,12 @@ class VaultPlanner {
               pack,
               VaultActionType.keep,
               allFiles,
-              'Installed pack version is newer. Downgrade is not allowed.',
+              allMatch
+                  ? 'Installed pack version is newer. Downgrade is not allowed.'
+                  : 'Installed pack version is newer. Downgrade is not allowed — '
+                      'and repair would downgrade the damaged files '
+                      '(${damaged.join(', ')}) to this older pack, so they '
+                      'are kept as-is until the newer pack is available.',
             ),
           );
 

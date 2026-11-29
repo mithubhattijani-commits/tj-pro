@@ -392,6 +392,12 @@ class CrashGuard {
   ) {
     final now = nowFn();
     final signature = signatureFor(error, source);
+    // Prune stale dedupe entries so a long session with many distinct
+    // errors cannot grow this map without bound (audit fix).
+    _signatureSeenAt.removeWhere(
+      (String _, DateTime seenAt) =>
+          now.difference(seenAt) >= dedupeWindow,
+    );
     final seenAt = _signatureSeenAt[signature];
     if (seenAt != null && now.difference(seenAt) < dedupeWindow) {
       suppressedBanners++;

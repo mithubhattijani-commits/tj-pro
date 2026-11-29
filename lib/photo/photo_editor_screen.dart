@@ -77,6 +77,31 @@ List<int> _decodeSizeOf(Uint8List bytes) {
   return [decoded.width, decoded.height];
 }
 
+/// True when the file at [path] can carry transparency (PNG with an
+/// alpha colour type). JPEG/WebP working files never have an alpha
+/// channel here. Runs in an isolate via [compute]; never throws.
+/// A PNG with an alpha channel but fully-opaque pixels still counts
+/// as transparent — the safe direction: it only ever chooses PNG
+/// export, never destroys real transparency.
+bool _fileHasAlphaChannel(String path) {
+  try {
+    final bytes = File(path).readAsBytesSync();
+    // PNG signature (8 bytes) + IHDR chunk: colour type is byte 25.
+    // 4 = greyscale+alpha, 6 = truecolour+alpha.
+    if (bytes.length > 29 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      final int colourType = bytes[25];
+      return colourType == 4 || colourType == 6;
+    }
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
+
 class PhotoEditorScreen extends StatefulWidget {
   const PhotoEditorScreen({super.key, this.initialImagePath});
 
@@ -393,7 +418,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
       image = await applyColorMatrix(image, _matrix);
       final lut = _luts[_selectedLut];
       if (lut != null) {
-        image = await applyLut(image, lut);
+        image = await applyLut(image, lut, intensity: _filterIntensity);
       }
       if (_highlights != 0 ||
           _shadows != 0 ||
@@ -490,7 +515,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
       }
       final lutMap = <String, Uint8List>{};
       for (final e in _luts.entries) {
-        final im = await applyLut(base, e.value);
+        final im = await applyLut(base, e.value, intensity: 1.0);
         lutMap[e.key] = img.encodeJpg(im, quality: 80);
       }
       if (!mounted || _workingFile?.path != key) return;
@@ -648,6 +673,28 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
     }
   }
 
+  /// Re-derives [_hasTransparency] from the working file itself
+  /// (PNG alpha channel), instead of trusting the flag. The flag
+  /// used to be the SOLE decider of PNG-vs-JPG export, yet undo /
+  /// redo / _setWorkingFile never updated it — undo after Flatten
+  /// exported a transparent cutout as JPG and silently destroyed
+  /// the transparency. Callers refresh after every history move
+  /// and export awaits it before choosing the output format.
+  Future<void> _refreshTransparencyFromFile() async {
+    final file = _workingFile;
+    if (file == null) return;
+    bool transparent = false;
+    try {
+      transparent = await compute(_fileHasAlphaChannel, file.path);
+    } catch (_) {
+      return;
+    }
+    if (!mounted || _workingFile?.path != file.path) return;
+    if (_hasTransparency != transparent) {
+      setState(() => _hasTransparency = transparent);
+    }
+  }
+
   /// The single choke point for changing the working photo: pushes
   /// the new state onto the undo history (max 10 states kept) and
   /// refreshes the per-photo caches.
@@ -674,6 +721,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
     _buildFilterThumbs();
     _schedulePixelPreview();
     unawaited(_updateImageSize());
+    unawaited(_refreshTransparencyFromFile());
   }
 
   bool get _canUndo => _historyIndex > 0;
@@ -692,6 +740,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
     _buildFilterThumbs();
     _schedulePixelPreview();
     unawaited(_updateImageSize());
+    unawaited(_refreshTransparencyFromFile());
   }
 
   void _redo() {
@@ -707,6 +756,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
     _buildFilterThumbs();
     _schedulePixelPreview();
     unawaited(_updateImageSize());
+    unawaited(_refreshTransparencyFromFile());
   }
 
   /// Reset-all (P6): restore the originally picked photo and every
@@ -1494,6 +1544,24 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
   }
 
   Future<void> _export() async {
+    // An un-applied classic Effect is preview-only; bake it first
+    // so the export contains exactly what the preview shows
+    // instead of silently dropping the effect.
+    if (_effectSel != null) {
+      final effect = _effectSel!;
+      final value = _effectValue / 100;
+      final ok = await _runEnhance('Applying effect', () async {
+        final image = await _decodeWorking();
+        final out = await applyClassicEffect(
+          image,
+          effect,
+          intensity: value,
+        );
+        await _replaceWorking(out);
+      });
+      if (!ok) return;
+      setState(() => _effectSel = null);
+    }
     final file = _workingFile;
     if (file == null || _busy) return;
     _saveActiveLayer();
@@ -1502,6 +1570,9 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
       _status = 'Exporting…';
     });
     try {
+      // The output format (PNG vs JPG) follows the working file's
+      // real alpha — never a stale flag after undo/redo.
+      await _refreshTransparencyFromFile();
       if (!await Gal.hasAccess()) {
         if (!await Gal.requestAccess()) {
           throw Exception('Gallery access was denied.');
@@ -1956,14 +2027,16 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
   void _openTool(String key) {
     setState(() {
       _activePhotoTool = key;
+      // Paint strokes belong to the tool that drew them: switching
+      // tools always clears them, otherwise Remove mask strokes
+      // (or doodles) leak onto the next tool's canvas with no
+      // Apply button for them.
+      _strokes.clear();
+      _currentStroke = null;
       if (key == 'remove') {
         _paintMode = 'remove';
-        _strokes.clear();
-        _currentStroke = null;
       } else if (key == 'doodle') {
         _paintMode = 'doodle';
-        _strokes.clear();
-        _currentStroke = null;
       } else if (key != 'cutout') {
         _paintMode = null;
       }
@@ -1996,6 +2069,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
       _activePhotoTool = null;
       _paintMode = null;
       _currentStroke = null;
+      _strokes.clear();
       // An un-applied classic Effect preview is discarded on close
       // (Apply is what bakes it) so preview == export again.
       _effectSel = null;

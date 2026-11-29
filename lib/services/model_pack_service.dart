@@ -48,7 +48,9 @@ class ModelPackFile {
 
   /// Verified size in bytes from the tool-test battery (0 = unknown,
   /// e.g. small text/config files whose mirror size is not pinned).
-  /// When > 0, a file smaller than 90% of this is treated as broken.
+  /// When > 0, a file must be EXACTLY this size to count as sane
+  /// (see [_fileOk]) — the old "at least 90%" rule let truncated
+  /// downloads pass and reach native code.
   final int expectedBytes;
 }
 
@@ -222,14 +224,17 @@ class ModelPackService {
   }
 
   /// On-disk sanity for one pack file: exists, non-empty, and (when
-  /// the verified size is known) at least 90% of it.
+  /// the verified size is known) EXACTLY that size. The old "at
+  /// least 90%" rule disagreed with the vault planner (which demands
+  /// exact sizes), so a truncated ~92% download passed here and the
+  /// planner flagged it damaged on every launch — a repair loop.
+  /// One threshold, in one place: exact.
   Future<bool> _fileOk(File file, ModelPackFile spec) async {
     try {
       if (!await file.exists()) return false;
       final int len = await file.length();
       if (len <= 0) return false;
-      if (spec.expectedBytes > 0 &&
-          len < (spec.expectedBytes * 0.9).round()) {
+      if (spec.expectedBytes > 0 && len != spec.expectedBytes) {
         return false;
       }
       return true;
@@ -256,13 +261,53 @@ class ModelPackService {
     }
   }
 
-  /// One downloaded pack file, or null when the pack (or that file)
-  /// is not on disk. Never throws.
-  Future<File?> packFile(String packId, String fileName) async {
+  /// True when at least one file of [packId] exists on disk but the
+  /// pack is NOT ready — a partial or damaged download. The Engines
+  /// screen shows this as "Partial" (Repair) instead of lumping it
+  /// with "Not downloaded". Never throws.
+  Future<bool> hasPartialFiles(String packId) async {
+    final pack = packById(packId);
+    if (pack == null) return false;
     try {
       final dir = await _packDir(packId);
+      for (final spec in pack.files) {
+        if (await File(p.join(dir.path, spec.name)).exists()) {
+          return true;
+        }
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// One downloaded pack file, or null when the pack (or that file)
+  /// is not on disk — or the file is DAMAGED. A file with a pinned
+  /// size must pass the SAME exact-size sanity [ensurePack] uses:
+  /// the old existence-only check handed truncated files to native
+  /// code, and OrtSession.fromFile on a corrupt model aborts the
+  /// process outright (no Dart exception, no CrashGuard report —
+  /// the app just closes). Callers treat null as "re-download".
+  /// Never throws.
+  Future<File?> packFile(String packId, String fileName) async {
+    try {
+      final pack = packById(packId);
+      final dir = await _packDir(packId);
       final file = File(p.join(dir.path, fileName));
-      return await file.exists() ? file : null;
+      if (pack == null) {
+        return await file.exists() ? file : null;
+      }
+      ModelPackFile? spec;
+      for (final f in pack.files) {
+        if (f.name == fileName) {
+          spec = f;
+          break;
+        }
+      }
+      if (spec == null) {
+        return await file.exists() ? file : null;
+      }
+      return await _fileOk(file, spec) ? file : null;
     } catch (_) {
       return null;
     }

@@ -858,7 +858,13 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     var syncNote = '';
     final text = _tehreerController.text.trim();
     if (durationSec != null && durationSec > 0 && text.isNotEmpty) {
-      project.subtitles = syncSubtitlesToVoiceover(text, durationSec);
+      // Re-time the EXISTING subtitle lines (translations included)
+      // instead of rebuilding from the script — a rebuild discards
+      // every edited line and translation the user already made.
+      // Only when there are no lines at all do we build fresh.
+      project.subtitles = project.subtitles.isNotEmpty
+          ? resyncExistingLines(project.subtitles, durationSec)
+          : syncSubtitlesToVoiceover(text, durationSec);
       // Build 13: estimator timings — the timing source is
       // stamped honestly (a later "Asal timings" run can upgrade
       // them to real Whisper timings).
@@ -972,7 +978,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       _voiceStatus = 'Creating the voice with Free TTS…';
     });
     try {
-      final result = await TtsStudioService().generate(
+      // Charge BEFORE generating (cache check first, like
+      // _buildVoice): generating first and charging after burned
+      // proxy + Edge quota for nothing whenever the spend then
+      // failed, and the audio was discarded.
+      final cached = await TtsStudioService().hasCached(
         text,
         voice: _selectedStudioVoice,
         controls: TtsControls(
@@ -981,7 +991,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ),
         music: project.voiceMusic,
       );
-      if (!result.cached) {
+      if (!cached) {
         // Point #20: remote-priced via PricingService
         // (price_ns_voiceover, fallback 50) — coins / free /
         // Pro-only / ad-unlock per tj-pro.json, no new build.
@@ -1010,6 +1020,15 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           return;
         }
       }
+      final result = await TtsStudioService().generate(
+        text,
+        voice: _selectedStudioVoice,
+        controls: TtsControls(
+          speed: project.voiceSpeed,
+          pauseSeconds: project.voicePauseSec,
+        ),
+        music: project.voiceMusic,
+      );
       final path = result.filePath;
       if (path == null) {
         throw Exception('The audio file could not be saved.');
@@ -1127,7 +1146,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   }) {
     if (project.templateKind != 'nigraanFinal') return child;
     final ph = height;
-    final pw = ph * 9 / 16;
+    final pw = ph * project.aspectRatio;
     final rects = finalElementRects(
       preset: preset,
       overrides: project.elementOverrides,
@@ -1681,7 +1700,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       // the subtitles — the Phase 4 word-count estimate is replaced.
       var syncNote = '';
       if (duration != null && duration > 0) {
-        project.subtitles = syncSubtitlesToVoiceover(text, duration);
+        // Preserve edited lines/translations: re-time the existing
+        // lines; rebuild from the script only when there are none.
+        project.subtitles = project.subtitles.isNotEmpty
+            ? resyncExistingLines(project.subtitles, duration)
+            : syncSubtitlesToVoiceover(text, duration);
         project.captionTimingSource = 'estimate';
         project.captionAlignedHash = '';
         syncNote = ' Subtitles synced with the voiceover.';
@@ -1912,9 +1935,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     if (preset.finalIs3Ribbon) {
       preset.topRibbon.text =
           extractHeadline(_tehreerController.text);
-      if (ticker.isNotEmpty) {
-        preset.urduRibbon.text = ticker;
-      }
+      // An empty ticker box leaves the preset's own Urdu text on
+      // the red band (the channel's default ticker) — the same
+      // rule effectivePresetFor applies at export, so preview ==
+      // export. Only a real typed ticker overrides it.
+      if (ticker.isNotEmpty) preset.urduRibbon.text = ticker;
     } else {
       preset.topRibbon.text = ticker.isEmpty
           ? extractHeadline(_tehreerController.text)
@@ -2744,6 +2769,19 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// undo/redo (snapshot history), the save check (the old AppBar
   /// action, unchanged), a preset chip that opens the Template
   /// panel, and the flat gold Export (opens the Export panel).
+  /// Portrait/landscape switch for the Maker (audit 2026-11-29):
+  /// writes the project's aspect (undoable + persisted), so the
+  /// canvas, ticker, ribbons, captions and guides re-lay out at
+  /// once and the export screen starts from the same aspect.
+  void _setMakerAspect(String aspect) {
+    final project = _project;
+    if (project == null || project.aspect == aspect) return;
+    _undoStack.add(jsonEncode(project.toJson()));
+    _redoStack.clear();
+    setState(() => project.aspect = aspect);
+    unawaited(_saveNow());
+  }
+
   Widget _projectBar(
     ChannelPreset preset,
     NewsProject project,
@@ -4269,6 +4307,49 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _projectBar(preset, project, templateLabel),
+        // Portrait/landscape switch (audit 2026-11-29): the Maker
+        // used to be 9:16-only while the export screen offered
+        // 16:9, so landscape existed only at export and the user
+        // could not find it while making the video. The switch
+        // writes the project's aspect — canvas, ticker, ribbons,
+        // captions and guides all follow it — and the export
+        // screen starts from the same aspect.
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+          child: Row(
+            children: [
+              const Text(
+                'Format',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFFAEB4BD),
+                ),
+              ),
+              const SizedBox(width: 8),
+              // Expanded (fix 2026-11-29): without it the button
+              // takes its intrinsic width and overflows the row by
+              // ~155 px on a 393 px phone — the G4 tests caught it,
+              // and a real phone clips the same way. showSelectedIcon
+              // off: the check icon only eats segment width.
+              Expanded(
+                child: SegmentedButton<String>(
+                  key: const Key('makerAspectSelector'),
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: '9:16', label: Text('9:16 Reel')),
+                    ButtonSegment(
+                      value: '16:9',
+                      label: Text('16:9 Landscape'),
+                    ),
+                  ],
+                  selected: {project.aspect},
+                  onSelectionChanged: (s) => _setMakerAspect(s.first),
+                ),
+              ),
+            ],
+          ),
+        ),
         Expanded(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
@@ -4290,9 +4371,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               // gone for News Studio), still width-fitted so
               // the full template — ribbons, ticker, logo —
               // is always fully visible, never cropped.
+              final ar = project.aspectRatio;
               var previewH = constraints.maxHeight;
-              if (previewH * 9 / 16 > constraints.maxWidth) {
-                previewH = constraints.maxWidth * 16 / 9;
+              if (previewH * ar > constraints.maxWidth) {
+                previewH = constraints.maxWidth / ar;
               }
               return Container(
                 color: Colors.black,
@@ -4307,6 +4389,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                               preset: previewPreset,
                               fontReady: _fontReady,
                               height: previewH,
+                              aspectRatio: project.aspectRatio,
                               elementOverrides: project.elementOverrides,
                               tickerLabel: project.tickerLabel.isEmpty
                                   ? null
@@ -4336,6 +4419,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                               mediaPaths: project.clipPaths,
                               fontReady: _fontReady,
                               height: previewH,
+                              aspectRatio: project.aspectRatio,
                               elementOverrides: project.elementOverrides,
                               tickerLabel: project.tickerLabel.isEmpty
                                   ? null
@@ -4367,12 +4451,14 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                               preset: previewPreset,
                               fontReady: _fontReady,
                               height: previewH,
+                              aspectRatio: project.aspectRatio,
                             )
                           : ClassicPreview(
                               key: const Key('makerClassicPreview'),
                               preset: previewPreset,
                               fontReady: _fontReady,
                               height: previewH,
+                              aspectRatio: project.aspectRatio,
                             ),
                 ),
               );
@@ -4397,11 +4483,12 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                           if (line == null) {
                             return const SizedBox.shrink();
                           }
+                          final ar = project.aspectRatio;
                           var boxH = constraints.maxHeight;
-                          if (boxH * 9 / 16 > constraints.maxWidth) {
-                            boxH = constraints.maxWidth * 16 / 9;
+                          if (boxH * ar > constraints.maxWidth) {
+                            boxH = constraints.maxWidth / ar;
                           }
-                          final boxW = boxH * 9 / 16;
+                          final boxW = boxH * ar;
                           final style = StudioCaptionStyles.byId(
                             project.captionStyleId,
                           );
@@ -4462,11 +4549,12 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                       child: IgnorePointer(
                         child: LayoutBuilder(
                           builder: (context, constraints) {
+                            final ar = project.aspectRatio;
                             var boxH = constraints.maxHeight;
-                            if (boxH * 9 / 16 > constraints.maxWidth) {
-                              boxH = constraints.maxWidth * 16 / 9;
+                            if (boxH * ar > constraints.maxWidth) {
+                              boxH = constraints.maxWidth / ar;
                             }
-                            final boxW = boxH * 9 / 16;
+                            final boxW = boxH * ar;
                             return Center(
                               child: SizedBox(
                                 key: const Key('nsSafeGuides'),

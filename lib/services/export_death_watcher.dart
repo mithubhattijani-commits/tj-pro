@@ -153,6 +153,15 @@ class ExportDeathWatcher {
         return;
       }
       final reason = (info?['reason'] as num?)?.toInt();
+      // A user swiping the app away (or the app exiting itself) is
+      // NOT a crash: only crash-like exit reasons are reported, so a
+      // deliberate user kill is never filed as "died during export".
+      // No exit record at all (pre-API 30) keeps the old behaviour —
+      // the leftover marker is the only evidence then.
+      if (reason != null &&
+          (reason == 1 || reason == 10 || reason == 11)) {
+        return;
+      }
       final description = info?['description']?.toString() ?? '';
       final reasonText = reason == null
           ? 'unavailable (no exit record — pre-API 30 or history pruned)'

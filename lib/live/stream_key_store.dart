@@ -56,7 +56,7 @@ class StreamKeyStore {
   static String facebookRtmpUrl(String key) =>
       'rtmps://live-api-s.facebook.com:443/rtmp/$key';
 
-  /// YouTube Live RTMP ingest.
+  /// YouTube Live RTMP ingest (RTMPS — encrypted, like Facebook).
   static String youTubeRtmpUrl(String key) =>
-      'rtmp://a.rtmp.youtube.com/live2/$key';
+      'rtmps://a.rtmp.youtube.com/live2/$key';
 }

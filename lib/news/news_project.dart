@@ -173,6 +173,7 @@ class NewsProject {
     this.pipVideoPath,
     this.presetId = 'nigraan-tv',
     this.templateKind = 'nigraanFinal',
+    this.aspect = '9:16',
     this.breakingVariant = 'breakingRedBanner',
     this.tickerText = '',
     this.englishTickerText = '',
@@ -393,6 +394,22 @@ class NewsProject {
   /// Template kind: 'nigraanFinal' (renders now) or 'breaking'
   /// (render branch lands in Phase 6 — stored now, previewed then).
   String templateKind;
+
+  /// Frame aspect of this project: '9:16' (portrait Reel, the
+  /// historic default) or '16:9' (landscape). The News Maker
+  /// preview canvas AND the export both read this — the Maker's
+  /// portrait/landscape switch writes it, the export screen
+  /// starts from it, and the export pipeline renders at its dims.
+  /// Before this field the Maker preview was fixed 9:16 while the
+  /// export screen offered 16:9, so landscape existed only at
+  /// export and the user could not find it while making the video.
+  String aspect;
+
+  /// Width / height of [aspect] for canvas fitting.
+  double get aspectRatio => aspect == '16:9' ? 16 / 9 : 9 / 16;
+
+  /// True for the landscape ('16:9') frame.
+  bool get isLandscape => aspect == '16:9';
 
   /// Which of the four breaking variants this project uses when
   /// [templateKind] is 'breaking' (a [BreakingVariant] id). Phase 6:
@@ -672,6 +689,7 @@ class NewsProject {
     bool clearPipVideo = false,
     String? presetId,
     String? templateKind,
+    String? aspect,
     String? breakingVariant,
     String? tickerText,
     String? englishTickerText,
@@ -745,6 +763,7 @@ class NewsProject {
           clearPipVideo ? null : (pipVideoPath ?? this.pipVideoPath),
       presetId: presetId ?? this.presetId,
       templateKind: templateKind ?? this.templateKind,
+      aspect: aspect ?? this.aspect,
       breakingVariant: breakingVariant ?? this.breakingVariant,
       tickerText: tickerText ?? this.tickerText,
       englishTickerText: englishTickerText ?? this.englishTickerText,
@@ -820,6 +839,7 @@ class NewsProject {
         'pipVideoPath': pipVideoPath,
         'presetId': presetId,
         'templateKind': templateKind,
+        'aspect': aspect,
         'breakingVariant': breakingVariant,
         'tickerText': tickerText,
         'englishTickerText': englishTickerText,
@@ -957,6 +977,7 @@ class NewsProject {
       pipVideoPath: json['pipVideoPath'] as String?,
       presetId: (json['presetId'] as String?) ?? 'nigraan-tv',
       templateKind: (json['templateKind'] as String?) ?? 'nigraanFinal',
+      aspect: (json['aspect'] as String?) ?? '9:16',
       breakingVariant:
           (json['breakingVariant'] as String?) ?? 'breakingRedBanner',
       tickerText: (json['tickerText'] as String?) ?? '',
