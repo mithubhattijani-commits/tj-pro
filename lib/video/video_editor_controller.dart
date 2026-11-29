@@ -25,6 +25,7 @@ import '../services/fx_pack.dart';
 import '../services/pro_vision.dart';
 import '../services/video_export_service.dart';
 import 'editor_models.dart';
+import 'keyframe_track.dart';
 
 /// The surface of the editor State that the split-out widgets use.
 ///
@@ -120,6 +121,24 @@ abstract class VideoEditorController {
   bool get clipRow;
   set clipRow(bool value);
   double clipStartSec(int index);
+  // v1.28.0: per-clip multi-point keyframes (CHECK 12) — the
+  // Keyframes panel's surface. The tracks live on the clips
+  // (VideoClip.keyframes); these members are the panel's
+  // window onto the SELECTED clip's tracks.
+  KeyframeProperty get ckfProperty;
+  set ckfProperty(KeyframeProperty value);
+  double? get ckfSelectedTime;
+  set ckfSelectedTime(double? value);
+  double get selectedClipLocalTimeSec;
+  List<KeyframePoint> clipKeyframePoints(KeyframeProperty property);
+  double clipKeyframeCurrentValue(KeyframeProperty property);
+  void addClipKeyframeAtPlayhead();
+  void removeClipKeyframe(KeyframeProperty property, double timeSec);
+  void setClipKeyframeEasing(
+    KeyframeProperty property,
+    double timeSec,
+    KfEasing easing,
+  );
   List<VideoClip> get clips;
   TimelineClock get clock;
   bool get comparing;
@@ -306,6 +325,13 @@ abstract class VideoEditorController {
   set pipPosition(PipPosition value);
   double get pipScale;
   set pipScale(double value);
+  // v1.27.0 (Part 5A): free drag position (normalized top-left
+  // inside the main rect); both null = corner preset drives.
+  double? get pipFreeX;
+  set pipFreeX(double? value);
+  double? get pipFreeY;
+  set pipFreeY(double? value);
+  bool get pipFreePosActive;
   // v1.16.0 G2 (Motion M3): the PIP window — the inset shows
   // only inside [pipStartSec, pipEndSec) of the timeline.
   // pipEndSec == -1 means "to the end" (the historical default:
@@ -546,6 +572,24 @@ abstract class VideoEditorController {
   void slipSelectedBy(double delta);
   void trimToPlayheadStart();
   void trimToPlayheadEnd();
+
+  // ---- v1.27.0: Slide / Insert / Paste (timeline_edit_ops). ----
+  /// Slide the selected clip along the timeline by [delta]
+  /// seconds (neighbours absorb the move; total unchanged).
+  void slideSelectedBy(double delta);
+
+  /// Copy the selected clip into the clipboard.
+  void copySelectedClip();
+
+  /// Paste the clipboard clip at the playhead.
+  void pasteAtPlayhead();
+
+  /// Pick a new video and insert it at the playhead.
+  Future<void> insertClipAtPlayhead();
+
+  /// Whether the clipboard holds a copied clip (Paste's
+  /// enable state).
+  bool get hasClipboardClip;
 
   /// T3 (A4): multi-select mode + the ticked clip indices.
   bool get multiMode;

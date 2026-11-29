@@ -46,6 +46,9 @@ import '../services/video_export_service.dart';
 import 'editor_stage.dart';
 import 'adjust_params.dart';
 import 'editor_models.dart';
+import 'timeline_edit_ops.dart';
+import 'keyframe_track.dart';
+import 'clip_keyframes.dart';
 import 'video_editor_controller.dart';
 import 'editor_export_controller.dart';
 import 'widgets/timeline_bar.dart';
@@ -223,6 +226,15 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   /// the undo + session snapshots like the markers do.
   bool _multiMode = false;
   final Set<int> _multiSelect = <int>{};
+
+  /// v1.27.0: the Slide / Insert / Paste clipboard — a full
+  /// copy() snapshot of the copied clip (so later edits to the
+  /// original never change what Paste will place) plus the
+  /// index it was copied from (Paste runs the planPaste
+  /// planner when that clip is still there unchanged, and the
+  /// snapshot's own spec through planInsert otherwise).
+  VideoClip? _clipboardClip;
+  int _clipboardIndex = -1;
 
   /// T3 (A5): range In/Out points in TIMELINE seconds (null =
   /// not set) + the loop-range playback switch. They ride the
@@ -485,6 +497,15 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   KeyframeEasing _pkEasing = KeyframeEasing.linear;
   int _pkPage = 0;
 
+  /// v1.28.0 (CapCut programme, CHECK 12): the Keyframes
+  /// panel's own state for the per-clip multi-point tracks —
+  /// which property is being edited, and which of its points
+  /// is selected for the easing choice (a clip-local time;
+  /// null = none). The tracks themselves live ON the clips
+  /// (VideoClip.keyframes) and ride the undo snapshots.
+  KeyframeProperty _ckfProperty = KeyframeProperty.posX;
+  double? _ckfSelectedTime;
+
   /// Build 3 (Phase 3): MAIN-clip mask — the PIP mask model
   /// (shape / feather / invert, one dart:ui mask PNG for preview +
   /// export) applied to the main video itself. The stage previews
@@ -633,6 +654,16 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   // channel preset's settings (Phase 7).
   PipPosition _pipPosition = PipPosition.bottomRight;
   double _pipScale = 0.3;
+  // v1.27.0 (Part 5A): FREE position — where the user DROPS
+  // the inset on the stage. Normalized top-left of the inset
+  // inside the main content rect (fractions of the rect's
+  // width / height). Null = the corner preset [_pipPosition]
+  // drives (the historical model). Dragging the inset sets
+  // these; a corner chip clears them; the export consumes
+  // exactly these fractions (x = freeX × W, y = freeY × H),
+  // so the dropped spot is the exported spot.
+  double? _pipFreeX;
+  double? _pipFreeY;
   // v1.16.0 G2 (Motion M3): the PIP window on the timeline —
   // the inset (incl. a Motion "Video par Lagao" overlay, which
   // arrives through this same PIP layer) shows only inside
@@ -1100,6 +1131,275 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
     unawaited(_loadPreview());
   }
 
+  // ---- v1.27.0: Slide / Insert / Paste (timeline_edit_ops). ----
+  //
+  // The planners are pure (CHECK #9: 54 tests, byte-identical
+  // file): parallel primitive lists in, plan + refusal enum
+  // out. The caller MUST resolve the trimEnd == -1 sentinel
+  // via effectiveEnd before calling — a raw -1 would be
+  // refused as invalid input.
+
+  /// The planner input lists for the current timeline.
+  ({List<double> durations, List<double> trimStarts, List<double> trimEnds})
+      _timelineOpsLists() => (
+            durations: [
+              for (final c in _clips) c.duration.inMilliseconds / 1000,
+            ],
+            trimStarts: [for (final c in _clips) c.trimStart],
+            trimEnds: [for (final c in _clips) c.effectiveEnd],
+          );
+
+  /// SLIDE the selected clip by [delta] seconds: the clip
+  /// moves along the timeline, its own length is unchanged,
+  /// the two neighbours absorb the move and the total length
+  /// never changes. Photo clips refuse (no inside portion to
+  /// slide — the same rule as Slip).
+  void _slideSelectedBy(double delta) {
+    if (_clips.isEmpty) return;
+    final clip = _clips[_selected];
+    if (clip.isPhoto) {
+      _setStatus('Slide does not work on a photo clip — it has '
+          'no inside portion. Use Roll on its boundaries instead.');
+      return;
+    }
+    final lists = _timelineOpsLists();
+    final res = planSlide(
+      durations: lists.durations,
+      trimStarts: lists.trimStarts,
+      trimEnds: lists.trimEnds,
+      index: _selected,
+      deltaSec: delta,
+      minClipSec: TimelineMath.minClipSec,
+    );
+    if (!res.ok) {
+      _setStatus(switch (res.refusal) {
+        EditRefusal.edgeClip => 'Slide needs neighbours on both '
+            'sides — the first and last clips cannot slide.',
+        EditRefusal.zeroDelta => 'Slide cannot go further — '
+            'there is no room in this clip\'s file or its '
+            'neighbours.',
+        _ => 'Slide could not be applied here.',
+      });
+      return;
+    }
+    _pushHistory();
+    final i = _selected;
+    setState(() {
+      // Write back ONLY the three clips the op changed (the
+      // slid clip + its neighbours) — every other clip keeps
+      // its trimEnd exactly as it was, -1 sentinel included.
+      for (final j in [i - 1, i, i + 1]) {
+        _clips[j].trimStart = res.trimStarts[j];
+        _clips[j].trimEnd = res.trimEnds[j];
+      }
+    });
+    _setStatus('Slide done — the clip moved '
+        '${res.appliedDelta >= 0 ? '+' : ''}'
+        '${res.appliedDelta.toStringAsFixed(2)}s, the total '
+        'length is the same.');
+    unawaited(_loadPreview());
+  }
+
+  /// COPY the selected clip into the clipboard (a full copy()
+  /// snapshot — Paste places an independent duplicate).
+  void _copySelectedClip() {
+    if (_clips.isEmpty) return;
+    _clipboardClip = _clips[_selected].copy();
+    _clipboardIndex = _selected;
+    _setStatus('Clip ${_selected + 1} copied — Paste places a '
+        'copy at the playhead.');
+  }
+
+  /// Applies a successful insert/paste plan: builds the clips
+  /// the plan describes (the split path constructs the right
+  /// piece via copy(), mirroring _captureFrameInsert's
+  /// ordering), repairs the multi-select ticks across the
+  /// index shift, and selects the placed clip.
+  void _applyInsertPlan({
+    required List<double> trimStarts,
+    required List<double> trimEnds,
+    required int insertedIndex,
+    required int? splitIndex,
+    required VideoClip Function() makeClip,
+  }) {
+    setState(() {
+      if (splitIndex == null) {
+        _clips.insert(insertedIndex, makeClip());
+      } else {
+        final k = splitIndex;
+        final orig = _clips[k];
+        // Right piece first at k+1, then the new clip at k+1
+        // (the _captureFrameInsert ordering).
+        final right = orig.copy()
+          ..trimStart = trimStarts[k + 2]
+          ..trimEnd = trimEnds[k + 2];
+        orig.trimEnd = trimEnds[k];
+        _clips.insert(k + 1, right);
+        _clips.insert(k + 1, makeClip());
+      }
+      // I6 repair: ticked indices at/after the insertion
+      // point shift with their clips (on a split, the tick on
+      // the split clip stays on its left piece).
+      if (_multiSelect.isNotEmpty) {
+        final shifted = <int>{
+          for (final i in _multiSelect)
+            if (splitIndex == null)
+              i >= insertedIndex ? i + 1 : i
+            else
+              i > splitIndex ? i + 2 : i,
+        };
+        _multiSelect
+          ..clear()
+          ..addAll(shifted);
+      }
+      _selected = insertedIndex;
+    });
+  }
+
+  /// The honest status line for a refused insert/paste plan.
+  String _insertRefusalStatus(EditRefusal? refusal) =>
+      switch (refusal) {
+        EditRefusal.pieceTooShort => 'The playhead is too close '
+            'to a clip\'s edge — move it a little inward first.',
+        EditRefusal.invalidInput => 'That clip is too short to '
+            'place (under 0.3s).',
+        _ => 'This could not be applied here.',
+      };
+
+  /// PASTE the clipboard clip at the playhead. When the
+  /// copied clip is still on the timeline unchanged, the
+  /// planPaste planner runs; otherwise the clipboard
+  /// snapshot's own spec goes through planInsert (planPaste
+  /// is that same insert — CHECK #9 pins both).
+  void _pasteAtPlayhead() {
+    final snap = _clipboardClip;
+    if (snap == null) {
+      _setStatus('Nothing to paste — Copy a clip first.');
+      return;
+    }
+    if (_busy) {
+      explainToolTap();
+      return;
+    }
+    final lists = _timelineOpsLists();
+    final at = _playheadSec;
+    // Is the copied clip still at its index, unchanged?
+    var usePaste = false;
+    if (_clipboardIndex >= 0 && _clipboardIndex < _clips.length) {
+      final cur = _clips[_clipboardIndex];
+      usePaste = cur.file.path == snap.file.path &&
+          cur.duration == snap.duration &&
+          cur.trimStart == snap.trimStart &&
+          cur.effectiveEnd == snap.effectiveEnd;
+    }
+    final bool ok;
+    final EditRefusal? refusal;
+    final List<double> newStarts;
+    final List<double> newEnds;
+    final int insertedIndex;
+    final int? splitIndex;
+    if (usePaste) {
+      final res = planPaste(
+        durations: lists.durations,
+        trimStarts: lists.trimStarts,
+        trimEnds: lists.trimEnds,
+        copyIndex: _clipboardIndex,
+        atTimeSec: at,
+        minClipSec: TimelineMath.minClipSec,
+      );
+      ok = res.ok;
+      refusal = res.refusal;
+      newStarts = res.trimStarts;
+      newEnds = res.trimEnds;
+      insertedIndex = res.insertedIndex;
+      splitIndex = res.splitIndex;
+    } else {
+      final res = planInsert(
+        durations: lists.durations,
+        trimStarts: lists.trimStarts,
+        trimEnds: lists.trimEnds,
+        atTimeSec: at,
+        newDuration: snap.duration.inMilliseconds / 1000,
+        newTrimStart: snap.trimStart,
+        newTrimEnd: snap.effectiveEnd,
+        minClipSec: TimelineMath.minClipSec,
+      );
+      ok = res.ok;
+      refusal = res.refusal;
+      newStarts = res.trimStarts;
+      newEnds = res.trimEnds;
+      insertedIndex = res.insertedIndex;
+      splitIndex = res.splitIndex;
+    }
+    if (!ok) {
+      _setStatus(_insertRefusalStatus(refusal));
+      return;
+    }
+    _pushHistory();
+    _applyInsertPlan(
+      trimStarts: newStarts,
+      trimEnds: newEnds,
+      insertedIndex: insertedIndex,
+      splitIndex: splitIndex,
+      makeClip: () => snap.copy(),
+    );
+    _setStatus('Pasted — a copy of the clip is at the playhead '
+        '(Clip ${_selected + 1}).');
+    unawaited(_loadPreview());
+  }
+
+  /// INSERT a newly picked video at the playhead: the same
+  /// probe as the gallery add path, then planInsert places it
+  /// (splitting the clip under the playhead when needed).
+  Future<void> _insertClipAtPlayhead() async {
+    if (_busy) {
+      explainToolTap();
+      return;
+    }
+    final picked = await _picker.pickVideo(source: ImageSource.gallery);
+    if (picked == null || !mounted) return;
+    final file = File(picked.path);
+    final probe = VideoPlayerController.file(file);
+    final VideoClip newClip;
+    try {
+      await probe.initialize();
+      newClip =
+          VideoClip(file, probe.value.duration, probe.value.aspectRatio);
+      await probe.dispose();
+    } catch (e) {
+      await probe.dispose();
+      _setStatus('Could not read video: $e');
+      return;
+    }
+    if (!mounted) return;
+    final lists = _timelineOpsLists();
+    final res = planInsert(
+      durations: lists.durations,
+      trimStarts: lists.trimStarts,
+      trimEnds: lists.trimEnds,
+      atTimeSec: _playheadSec,
+      newDuration: newClip.duration.inMilliseconds / 1000,
+      newTrimStart: 0,
+      newTrimEnd: newClip.duration.inMilliseconds / 1000,
+      minClipSec: TimelineMath.minClipSec,
+    );
+    if (!res.ok) {
+      _setStatus(_insertRefusalStatus(res.refusal));
+      return;
+    }
+    _pushHistory();
+    _applyInsertPlan(
+      trimStarts: res.trimStarts,
+      trimEnds: res.trimEnds,
+      insertedIndex: res.insertedIndex,
+      splitIndex: res.splitIndex,
+      makeClip: () => newClip,
+    );
+    _setStatus('Clip inserted at the playhead '
+        '(Clip ${_selected + 1}).');
+    await _loadPreview();
+  }
+
   // ---- v1.14.0 T3: multi-select + range ops (A4 / A5). ----
 
   void _toggleMultiSelect(int i) {
@@ -1113,6 +1413,191 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       _selected = i;
     });
     HapticFeedback.selectionClick();
+  }
+
+  // ---- v1.28.0: per-clip multi-point keyframes (CHECK 12) ----
+
+  /// The playhead's position inside the SELECTED clip's trimmed
+  /// range (seconds, 0..effectiveDuration) — the clip-local
+  /// clock the keyframe tracks run on. The stage preview
+  /// evaluates the same value from the same two inputs
+  /// (globalPositionSec − clipStartSec).
+  double get _selectedClipLocalTimeSec {
+    if (_clips.isEmpty) return 0;
+    final clip = _clips[_selected];
+    return (_globalPositionSec - _clipStartSec(_selected)).clamp(
+      0.0,
+      clip.effectiveDuration,
+    );
+  }
+
+  /// The selected clip's points for [property] (empty when the
+  /// clip has no track for it).
+  List<KeyframePoint> _clipKeyframePoints(KeyframeProperty property) {
+    if (_clips.isEmpty) return const [];
+    return _clips[_selected].keyframes[property]?.points ?? const [];
+  }
+
+  /// The two-pose PIP track's pose at the playhead — the same
+  /// computation the stage preview runs (keyframePoseAt over
+  /// the whole-timeline fraction).
+  ProKeyframe _pkPoseNow() => keyframePoseAt(
+        KeyframeTrack(
+          start: ProKeyframe(
+            timeSec: 0,
+            xNorm: _pkStartX,
+            yNorm: _pkStartY,
+            opacity: _pkStartOpacity,
+          ),
+          end: ProKeyframe(
+            timeSec: 1,
+            xNorm: _pkEndX,
+            yNorm: _pkEndY,
+            opacity: _pkEndOpacity,
+          ),
+        ),
+        _totalDurationSec > 0
+            ? (_globalPositionSec / _totalDurationSec).clamp(0.0, 1.0)
+            : 0.0,
+        _pkEasing,
+      );
+
+  /// The value [property] has RIGHT NOW for the selected clip —
+  /// what "Add keyframe at playhead" captures. Resolution order
+  /// (the same precedence the stage preview renders):
+  ///   1. the property's own track, evaluated at the playhead;
+  ///   2. the two-pose PIP track's current pose (while PIP
+  ///      keyframes are on);
+  ///   3. the free position (Position X/Y) or the static PIP
+  ///      opacity;
+  ///   4. the neutral factor for Scale (1) and Rotation (0) —
+  ///      the inset has no static scale/rotation factor beyond
+  ///      its Size setting;
+  ///   5. for a corner preset, the corner's normalized top-left
+  ///      derived from the PIP scale (the stage derives the
+  ///      same corner from the rendered size, so this matches
+  ///      to within the corner margin).
+  double _clipKeyframeCurrentValue(KeyframeProperty property) {
+    if (_clips.isEmpty) {
+      return property == KeyframeProperty.scale ? 1 : 0;
+    }
+    final clip = _clips[_selected];
+    final track = clip.keyframes[property];
+    if (track != null && !track.isEmpty) {
+      return track.valueAt(_selectedClipLocalTimeSec);
+    }
+    final freePos = _pipFreeX != null && _pipFreeY != null;
+    switch (property) {
+      case KeyframeProperty.posX:
+        if (_pipKeyframes) return _pkPoseNow().xNorm;
+        if (freePos) return _pipFreeX!;
+        return (_pipPosition == PipPosition.topLeft ||
+                _pipPosition == PipPosition.bottomLeft)
+            ? 0.02
+            : 1 - _pipScale - 0.02;
+      case KeyframeProperty.posY:
+        if (_pipKeyframes) return _pkPoseNow().yNorm;
+        if (freePos) return _pipFreeY!;
+        return (_pipPosition == PipPosition.topLeft ||
+                _pipPosition == PipPosition.topRight)
+            ? 0.02
+            : 1 - _pipScale - 0.02;
+      case KeyframeProperty.scale:
+        return 1;
+      case KeyframeProperty.rotationDeg:
+        return 0;
+      case KeyframeProperty.opacity:
+        if (_pipKeyframes) return _pkPoseNow().opacity;
+        return _pipOpacity;
+      case KeyframeProperty.volume:
+        return clip.muted ? 0 : clip.volume;
+    }
+  }
+
+  /// Adds (or replaces) a keyframe for the panel's property on
+  /// the selected clip at the playhead, capturing the
+  /// property's current value. One undo step, like every
+  /// structural op. A replaced point keeps its easing — changing
+  /// it is the panel's easing choice, not a surprise.
+  void _addClipKeyframeAtPlayhead() {
+    if (_clips.isEmpty || _busy) return;
+    final clip = _clips[_selected];
+    final property = _ckfProperty;
+    final t = _selectedClipLocalTimeSec;
+    final value = _clipKeyframeCurrentValue(property);
+    final existing = clip.keyframes[property]?.pointAt(t);
+    _pushHistory();
+    setState(() {
+      final track = clip.keyframes.putIfAbsent(
+        property,
+        () => ClipKeyframeTrack(property),
+      );
+      track.addOrReplace(
+        KeyframePoint(
+          timeSec: t,
+          value: value,
+          easingToNext: existing?.easingToNext ?? KfEasing.linear,
+          bezierX1: existing?.bezierX1 ?? 0.42,
+          bezierY1: existing?.bezierY1 ?? 0.0,
+          bezierX2: existing?.bezierX2 ?? 0.58,
+          bezierY2: existing?.bezierY2 ?? 1.0,
+        ),
+      );
+      _ckfSelectedTime = t;
+    });
+    _setStatus(
+      'Keyframe added at ${t.toStringAsFixed(2)}s '
+      '(${clipKeyframePropertyLabel(property)}).',
+    );
+  }
+
+  /// Removes the keyframe at [timeSec] from the selected clip's
+  /// [property] track. One undo step.
+  void _removeClipKeyframe(KeyframeProperty property, double timeSec) {
+    if (_clips.isEmpty || _busy) return;
+    final clip = _clips[_selected];
+    final track = clip.keyframes[property];
+    if (track == null || track.pointAt(timeSec) == null) return;
+    _pushHistory();
+    setState(() {
+      track.removeAt(timeSec);
+      if (track.isEmpty) clip.keyframes.remove(property);
+      if (_ckfSelectedTime != null &&
+          (_ckfSelectedTime! - timeSec).abs() <= 1e-4) {
+        _ckfSelectedTime = null;
+      }
+    });
+    _setStatus('Keyframe removed.');
+  }
+
+  /// Sets the easing of the keyframe at [timeSec] (the easing
+  /// governs the segment FROM that point to the next — the
+  /// model's convention). One undo step.
+  void _setClipKeyframeEasing(
+    KeyframeProperty property,
+    double timeSec,
+    KfEasing easing,
+  ) {
+    if (_clips.isEmpty || _busy) return;
+    final clip = _clips[_selected];
+    final track = clip.keyframes[property];
+    final point = track?.pointAt(timeSec);
+    if (track == null || point == null) return;
+    if (point.easingToNext == easing) return;
+    _pushHistory();
+    setState(() {
+      track.addOrReplace(
+        KeyframePoint(
+          timeSec: point.timeSec,
+          value: point.value,
+          easingToNext: easing,
+          bezierX1: point.bezierX1,
+          bezierY1: point.bezierY1,
+          bezierX2: point.bezierX2,
+          bezierY2: point.bezierY2,
+        ),
+      );
+    });
   }
 
   void _clearMultiSelect() {
@@ -2668,6 +3153,9 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
           'stb': c.stabBakedPath,
           'stf': c.stabBakedFor,
           'stl': c.stabBakedLevel,
+          // v1.28.0: per-clip keyframes, keyed by property
+          // name (empty map when the clip has none).
+          'ckf': clipKeyframesToJson(c.keyframes),
         },
     ],
     'sel': _selected,
@@ -2729,6 +3217,9 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       c.stabBakedPath = e['stb'] as String?;
       c.stabBakedFor = e['stf'] as String?;
       c.stabBakedLevel = (e['stl'] as num?)?.toInt() ?? 0;
+      // v1.28.0: old snapshots have no ckf key — the fail-soft
+      // parser turns absent/broken data into "no keyframes".
+      c.keyframes = clipKeyframesFromJson(e['ckf']);
       clips.add(c);
     }
     setState(() {
@@ -2843,6 +3334,8 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
         'pipMaskFeather': _pipMaskFeather,
         'pipMaskInvert': _pipMaskInvert,
         'pipPosition': _pipPosition.index,
+        'pipFreeX': _pipFreeX,
+        'pipFreeY': _pipFreeY,
         'pipScale': _pipScale,
         'pipStart': _pipStartSec,
         'pipEnd': _pipEndSec,
@@ -2974,6 +3467,12 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       _pipMaskInvert = m['pipMaskInvert'] as bool? ?? false;
       _pipPosition =
           PipPosition.values[(m['pipPosition'] as num?)?.toInt() ?? 3];
+      _pipFreeX = (m['pipFreeX'] as num?)?.toDouble();
+      _pipFreeY = (m['pipFreeY'] as num?)?.toDouble();
+      if ((_pipFreeX == null) != (_pipFreeY == null)) {
+        _pipFreeX = null;
+        _pipFreeY = null;
+      }
       _pipScale = d('pipScale');
       // v1.16.0 G2: PIP window — old snapshots have no keys and
       // fall back to the full-timeline window (0 / -1).
@@ -4116,14 +4615,23 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
     if (ph < 2) ph = 2;
     final right = base.width - pw - margin;
     final bottom = base.height - ph - margin;
-    final (x, y) = switch (_pipPosition) {
-      PipPosition.topLeft => (margin, margin),
-      PipPosition.topRight => (right, margin),
-      PipPosition.bottomLeft => (margin, bottom),
-      _ => (right, bottom),
-    };
-    final xx = x < 0 ? 0 : x;
-    final yy = y < 0 ? 0 : y;
+    // v1.27.0 (Part 5A): a committed free position wins over
+    // the corner preset — x = freeX × W, y = freeY × H, the
+    // same fractions the stage preview used, clamped so the
+    // inset stays fully inside the frame.
+    final (x, y) = pipFreePosActive
+        ? (
+            (_pipFreeX! * base.width).round(),
+            (_pipFreeY! * base.height).round(),
+          )
+        : switch (_pipPosition) {
+            PipPosition.topLeft => (margin, margin),
+            PipPosition.topRight => (right, margin),
+            PipPosition.bottomLeft => (margin, bottom),
+            _ => (right, bottom),
+          };
+    final xx = x.clamp(0, math.max(0, base.width - pw)).toInt();
+    final yy = y.clamp(0, math.max(0, base.height - ph)).toInt();
     final b = StringBuffer();
     b.write('[1:v]scale=$pw:$ph,format=yuva420p,split=2[pv1][pv2];');
     b.write('[pv2]');
@@ -5625,6 +6133,34 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   @override
   double clipStartSec(int index) => _clipStartSec(index);
   @override
+  KeyframeProperty get ckfProperty => _ckfProperty;
+  @override
+  set ckfProperty(KeyframeProperty value) => _ckfProperty = value;
+  @override
+  double? get ckfSelectedTime => _ckfSelectedTime;
+  @override
+  set ckfSelectedTime(double? value) => _ckfSelectedTime = value;
+  @override
+  double get selectedClipLocalTimeSec => _selectedClipLocalTimeSec;
+  @override
+  List<KeyframePoint> clipKeyframePoints(KeyframeProperty property) =>
+      _clipKeyframePoints(property);
+  @override
+  double clipKeyframeCurrentValue(KeyframeProperty property) =>
+      _clipKeyframeCurrentValue(property);
+  @override
+  void addClipKeyframeAtPlayhead() => _addClipKeyframeAtPlayhead();
+  @override
+  void removeClipKeyframe(KeyframeProperty property, double timeSec) =>
+      _removeClipKeyframe(property, timeSec);
+  @override
+  void setClipKeyframeEasing(
+    KeyframeProperty property,
+    double timeSec,
+    KfEasing easing,
+  ) =>
+      _setClipKeyframeEasing(property, timeSec, easing);
+  @override
   List<VideoClip> get clips => _clips;
   @override
   TimelineClock get clock => _clock;
@@ -5965,6 +6501,16 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   PipPosition get pipPosition => _pipPosition;
   @override
   set pipPosition(PipPosition value) => _pipPosition = value;
+  @override
+  double? get pipFreeX => _pipFreeX;
+  @override
+  set pipFreeX(double? value) => _pipFreeX = value;
+  @override
+  double? get pipFreeY => _pipFreeY;
+  @override
+  set pipFreeY(double? value) => _pipFreeY = value;
+  @override
+  bool get pipFreePosActive => _pipFreeX != null && _pipFreeY != null;
   @override
   double get pipScale => _pipScale;
   @override
@@ -6506,6 +7052,21 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
 
   @override
   void trimToPlayheadEnd() => _trimToPlayheadEnd();
+
+  @override
+  void slideSelectedBy(double delta) => _slideSelectedBy(delta);
+
+  @override
+  void copySelectedClip() => _copySelectedClip();
+
+  @override
+  void pasteAtPlayhead() => _pasteAtPlayhead();
+
+  @override
+  Future<void> insertClipAtPlayhead() => _insertClipAtPlayhead();
+
+  @override
+  bool get hasClipboardClip => _clipboardClip != null;
 
   @override
   bool get multiMode => _multiMode;

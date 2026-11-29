@@ -24,6 +24,7 @@ import '../../services/fx_pack.dart';
 import '../../services/pro_editor.dart';
 import '../../theme.dart';
 import '../editor_models.dart';
+import '../clip_keyframes.dart';
 import '../video_editor_controller.dart';
 
 /// Geometry of the interactive canvas (Phase 1): the canvas frame
@@ -674,6 +675,37 @@ class TimelineMath {
     final local = t - start;
     if (local <= 0) return 0;
     return local % pipDur;
+  }
+
+  /// v1.27.0 (Part 5A): where a stage drag LEAVES the PIP inset
+  /// — the free position committed when the finger lifts. The
+  /// inset's base top-left ([baseLeft]/[baseTop], stage coords)
+  /// plus the accumulated drag delta, expressed as normalized
+  /// fractions of the main content rect and clamped so the
+  /// inset stays fully inside it. The export consumes exactly
+  /// these fractions (x = x × W, y = y × H).
+  static ({double x, double y}) pipFreePosAfterDrag({
+    required double baseLeft,
+    required double baseTop,
+    required double dragDx,
+    required double dragDy,
+    required double rectX,
+    required double rectY,
+    required double rectW,
+    required double rectH,
+    required double pipW,
+    required double pipH,
+  }) {
+    if (rectW <= 0 || rectH <= 0) return (x: 0, y: 0);
+    final maxX = (1 - pipW / rectW).clamp(0.0, 1.0).toDouble();
+    final maxY = (1 - pipH / rectH).clamp(0.0, 1.0).toDouble();
+    final x = ((baseLeft + dragDx - rectX) / rectW)
+        .clamp(0.0, maxX)
+        .toDouble();
+    final y = ((baseTop + dragDy - rectY) / rectH)
+        .clamp(0.0, maxY)
+        .toDouble();
+    return (x: x, y: y);
   }
 
   /// Dragging the PIP lane segment by [deltaSec] moves the whole
@@ -1489,8 +1521,26 @@ class StageCanvas extends StatelessWidget {
     final pipReady = pipCtrl != null && pipCtrl.value.isInitialized;
     final pipPxW = pipReady ? pipCtrl.value.size.width : 1280;
     final pipAspect = pipReady ? pipCtrl.value.aspectRatio : 16 / 9;
+    // v1.28.0 (CHECK 12): the SELECTED clip's multi-point
+    // keyframes, evaluated at the playhead's clip-local time.
+    // Per property, a non-empty track overrides what drives
+    // the inset below; a clip with NO keyframes resolves to an
+    // all-null pose and every value in this layer is exactly
+    // the pre-v1.28.0 one (the parity gate).
+    final ckfPose = clip == null
+        ? const ClipKeyframePose()
+        : clipKeyframePoseAt(
+            clip.keyframes,
+            (host.globalPositionSec - host.clipStartSec(host.selected))
+                .clamp(0.0, clip.effectiveDuration),
+          );
     final s = host.pipScale.clamp(0.15, 0.5);
-    final pipW = dispW * pipPxW * s / basePxW;
+    var pipW = dispW * pipPxW * s / basePxW;
+    if (ckfPose.scale != null) {
+      // The keyframed scale is a multiplier on the inset's
+      // base size (the ProKeyframe scale convention).
+      pipW = pipW * ckfPose.scale!.clamp(0.1, 3.0);
+    }
     final pipH = pipW / pipAspect;
     final margin = dispW * 24 / basePxW;
     // Build 3 (Phase 3): with PIP keyframes ON, the inset's pose
@@ -1519,23 +1569,34 @@ class StageCanvas extends StatelessWidget {
             host.pkEasing,
           )
         : null;
-    final (lx, ty) = kfPose != null
+    var (lx, ty) = kfPose != null
         ? (dispX + kfPose.xNorm * dispW, dispY + kfPose.yNorm * dispH)
-        : switch (host.pipPosition) {
-            PipPosition.topLeft => (dispX + margin, dispY + margin),
-            PipPosition.topRight => (
-                dispX + dispW - pipW - margin,
-                dispY + margin,
-              ),
-            PipPosition.bottomLeft => (
-                dispX + margin,
-                dispY + dispH - pipH - margin,
-              ),
-            _ => (
-                dispX + dispW - pipW - margin,
-                dispY + dispH - pipH - margin,
-              ),
-          };
+        : host.pipFreePosActive
+            // v1.27.0 (Part 5A): the user's dropped spot drives.
+            ? (
+                dispX + host.pipFreeX! * dispW,
+                dispY + host.pipFreeY! * dispH,
+              )
+            : switch (host.pipPosition) {
+                PipPosition.topLeft => (dispX + margin, dispY + margin),
+                PipPosition.topRight => (
+                    dispX + dispW - pipW - margin,
+                    dispY + margin,
+                  ),
+                PipPosition.bottomLeft => (
+                    dispX + margin,
+                    dispY + dispH - pipH - margin,
+                  ),
+                _ => (
+                    dispX + dispW - pipW - margin,
+                    dispY + dispH - pipH - margin,
+                  ),
+              };
+    // v1.28.0: a keyframed position replaces whichever source
+    // computed the spot above (two-pose track / free position
+    // / corner preset) — per axis, only where a track exists.
+    if (ckfPose.posX != null) lx = dispX + ckfPose.posX! * dispW;
+    if (ckfPose.posY != null) ty = dispY + ckfPose.posY! * dispH;
     // Preview mask at a capped resolution (shapes/gradients are
     // scale-invariant; feather is relative to the short side).
     if (host.pipMask != 'none' && pipReady) {
@@ -1581,26 +1642,47 @@ class StageCanvas extends StatelessWidget {
       );
     }
     content = Opacity(
-      opacity: kfPose != null
-          ? kfPose.opacity.clamp(0.0, 1.0)
-          : host.pipOpacity.clamp(0.1, 1.0),
+      // v1.28.0: a keyframed opacity (selected clip) wins over
+      // the two-pose track and the static slider; with no
+      // opacity track this is exactly the old expression.
+      opacity: ckfPose.opacity != null
+          ? ckfPose.opacity!.clamp(0.0, 1.0)
+          : kfPose != null
+              ? kfPose.opacity.clamp(0.0, 1.0)
+              : host.pipOpacity.clamp(0.1, 1.0),
       child: content,
     );
+    // v1.28.0: keyframed rotation — the wrapper exists only
+    // while a rotation track resolves to a non-zero angle (a
+    // zero rotation is the identity), so keyframe-free clips
+    // keep the exact old widget tree.
+    if (ckfPose.rotationDeg != null && ckfPose.rotationDeg != 0) {
+      content = Transform.rotate(
+        angle: ckfPose.rotationDeg! * math.pi / 180,
+        child: content,
+      );
+    }
     final mode = host.pipBlendMode(host.pipBlend);
     if (mode != null) {
       content = BlendLayer(mode: mode, child: content);
     }
     // Build 2 (Phase 1): the inset is a stage LAYER — tap selects
-    // it (gold outline) and opens the Elements row, drag moves it
-    // (release snaps to the nearest corner of the contain rect —
-    // the PipPosition model the export consumes), pinch rescales
-    // it (the render clamp 0.15..0.5 above). Build 3: while PIP
+    // it (gold outline) and opens the Elements row, drag moves it,
+    // pinch rescales it (the render clamp 0.15..0.5 above).
+    // v1.27.0 (Part 5A): on release the drag now COMMITS a free
+    // position (the PipFreePos model below) — the inset stays
+    // where it was dropped, in the preview and in the export;
+    // it no longer snaps to a corner. Build 3: while PIP
     // keyframes drive the pose, drag/pinch stand down (the track
     // owns the position).
     final selected = host.stageLayer == 'pip';
     return Positioned(
-      left: lx + (kfPose != null ? 0 : host.pipDragOffset.dx),
-      top: ty + (kfPose != null ? 0 : host.pipDragOffset.dy),
+      left: lx + (kfPose != null || ckfPose.drivesPose
+          ? 0
+          : host.pipDragOffset.dx),
+      top: ty + (kfPose != null || ckfPose.drivesPose
+          ? 0
+          : host.pipDragOffset.dy),
       width: pipW,
       height: pipH,
       child: GestureDetector(
@@ -1611,7 +1693,7 @@ class StageCanvas extends StatelessWidget {
         },
         onScaleStart: (_) => host.pinchPipScale = host.pipScale,
         onScaleUpdate: (d) {
-          if (host.pipKeyframes) return;
+          if (host.pipKeyframes || ckfPose.drivesPose) return;
           host.update(() {
             if (d.pointerCount >= 2) {
               host.pipScale = (host.pinchPipScale * d.scale).clamp(0.15, 0.5);
@@ -1620,7 +1702,24 @@ class StageCanvas extends StatelessWidget {
           });
         },
         onScaleEnd: (_) {
-          if (host.pipKeyframes) return;
+          if (host.pipKeyframes || ckfPose.drivesPose) return;
+          // v1.27.0 (Part 5A): the drop point STAYS — the drag
+          // commits a FREE position (normalized, clamped inside
+          // the frame) instead of snapping to the nearest
+          // corner. The corner enum still tracks the nearest
+          // corner for legacy readers/fallbacks.
+          final free = TimelineMath.pipFreePosAfterDrag(
+            baseLeft: lx,
+            baseTop: ty,
+            dragDx: host.pipDragOffset.dx,
+            dragDy: host.pipDragOffset.dy,
+            rectX: dispX,
+            rectY: dispY,
+            rectW: dispW,
+            rectH: dispH,
+            pipW: pipW,
+            pipH: pipH,
+          );
           final cxp = lx + host.pipDragOffset.dx + pipW / 2;
           final cyp = ty + host.pipDragOffset.dy + pipH / 2;
           final pos = (cxp < dispX + dispW / 2)
@@ -1632,6 +1731,8 @@ class StageCanvas extends StatelessWidget {
                     : PipPosition.bottomRight);
           host.update(() {
             host.pipPosition = pos;
+            host.pipFreeX = free.x;
+            host.pipFreeY = free.y;
             host.pipDragOffset = Offset.zero;
           });
         },

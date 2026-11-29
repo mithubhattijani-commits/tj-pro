@@ -413,11 +413,21 @@ class TimelineBar extends StatelessWidget {
                                     color: Colors.white70,
                                   ),
                                   const SizedBox(width: 2),
-                                  const Text(
-                                    'Mute',
-                                    style: TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 10,
+                                  // v1.27.0 drive-by root fix: the
+                                  // label rides in a Flexible so
+                                  // wide font metrics (test font,
+                                  // font scaling) ellipsize
+                                  // instead of overflowing the
+                                  // fixed 52px rail (was a 5px
+                                  // RenderFlex overflow).
+                                  const Flexible(
+                                    child: Text(
+                                      'Mute',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 10,
+                                      ),
                                     ),
                                   ),
                                 ],

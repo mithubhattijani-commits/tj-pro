@@ -200,11 +200,21 @@ String pipOverlayFilter({
   // overlay to that timeline window. Null = always visible
   // (the historical behaviour, byte-for-byte).
   String? windowEnable,
+  // v1.27.0 (Part 5A): FREE position — the normalized top-left
+  // where the user dropped the inset on the stage (fractions
+  // of the base frame). When BOTH are given they override
+  // [position]: x = freeXNorm × W, y = freeYNorm × H, the
+  // exact fractions the preview used.
+  double? freeXNorm,
+  double? freeYNorm,
 }) {
   final s = pipScale.clamp(0.15, 0.5);
   String xExpr;
   String yExpr;
-  if (position == PipPosition.topLeft) {
+  if (freeXNorm != null && freeYNorm != null) {
+    xExpr = 'trunc(${freeXNorm.toStringAsFixed(4)}*W)';
+    yExpr = 'trunc(${freeYNorm.toStringAsFixed(4)}*H)';
+  } else if (position == PipPosition.topLeft) {
     xExpr = '$margin';
     yExpr = '$margin';
   } else if (position == PipPosition.topRight) {

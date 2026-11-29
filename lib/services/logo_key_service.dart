@@ -24,6 +24,7 @@
 /// never throw.
 library;
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -128,6 +129,166 @@ class LogoKeyService {
       }
     }
     return (argb: median, solidity: within / samples.length);
+  }
+
+  // -----------------------------------------------------------------
+  // Still-IMAGE keying (v1.27.0, Part 5B): the Logo tool's image
+  // logos get the same treatment the video logos have had since
+  // Build 12 — auto-detect the solid background, key it out to a
+  // PNG copy. The keying itself is pure Dart over raw RGBA (no
+  // FFmpeg), so preview and export consume ONE keyed PNG file —
+  // parity by construction — and the math is unit-testable.
+  // -----------------------------------------------------------------
+
+  /// Soft-edge band width (in normalized colour distance)
+  /// above the tolerance: pixels inside it keep partial alpha,
+  /// so the keyed edge is not a hard stair-step.
+  static const double keySoftBand = 0.10;
+
+  /// Pure colour keying: returns a NEW RGBA byte list where
+  /// pixels whose colour is within [tolerance] of [keyArgb]
+  /// (Chebyshev distance — the largest per-channel difference,
+  /// normalized to 0..1, the same metric [sampleBorderColor]
+  /// uses) become transparent; pixels in the soft band above
+  /// the tolerance keep proportionally partial alpha; all
+  /// other pixels are byte-identical. The input is never
+  /// modified. Larger tolerance keys MORE pixels (monotonic).
+  static Uint8List keyOutColor(
+    Uint8List rgba,
+    int width,
+    int height, {
+    required int keyArgb,
+    required double tolerance,
+  }) {
+    final out = Uint8List.fromList(rgba);
+    final kr = (keyArgb >> 16) & 0xFF;
+    final kg = (keyArgb >> 8) & 0xFF;
+    final kb = keyArgb & 0xFF;
+    final tol = tolerance.clamp(0.0, 1.0).toDouble();
+    final count = width * height;
+    for (var i = 0; i < count; i++) {
+      final o = i * 4;
+      if (o + 3 >= out.length) break;
+      final dr = (out[o] - kr).abs();
+      final dg = (out[o + 1] - kg).abs();
+      final db = (out[o + 2] - kb).abs();
+      var d = dr;
+      if (dg > d) d = dg;
+      if (db > d) d = db;
+      final dn = d / 255.0;
+      if (dn <= tol) {
+        out[o + 3] = 0;
+      } else if (dn < tol + keySoftBand) {
+        final f = (dn - tol) / keySoftBand;
+        out[o + 3] = (out[o + 3] * f).round().clamp(0, 255).toInt();
+      }
+    }
+    return out;
+  }
+
+  /// Decodes an image file to raw RGBA bytes (null on any
+  /// failure — callers fail soft).
+  static Future<({Uint8List rgba, int width, int height})?> decodeImageFile(
+    File image,
+  ) async {
+    try {
+      final bytes = await image.readAsBytes();
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      final img = frame.image;
+      try {
+        final data = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (data == null) return null;
+        return (
+          rgba: data.buffer.asUint8List(),
+          width: img.width,
+          height: img.height,
+        );
+      } finally {
+        img.dispose();
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The still-image twin of [detectBackground]: samples the
+  /// image's own border; a detection is returned only when the
+  /// border is a solid colour (≥ [LogoKeyDetection.minSolidity]).
+  static Future<LogoKeyDetection?> detectImageBackground(File image) async {
+    final decoded = await decodeImageFile(image);
+    if (decoded == null) return null;
+    final sampled = sampleBorderColor(
+      decoded.rgba,
+      decoded.width,
+      decoded.height,
+    );
+    if (sampled == null) return null;
+    if (sampled.solidity < LogoKeyDetection.minSolidity) return null;
+    return LogoKeyDetection(
+      argb: sampled.argb,
+      solidity: sampled.solidity,
+      frameFile: image,
+    );
+  }
+
+  /// One pixel of an image as ARGB — the eyedropper's sampler.
+  /// [fx]/[fy] are fractions of the image's width/height.
+  static Future<int?> sampleImagePixel(File image, double fx, double fy) async {
+    final decoded = await decodeImageFile(image);
+    if (decoded == null) return null;
+    final x = (fx.clamp(0.0, 1.0) * (decoded.width - 1)).round();
+    final y = (fy.clamp(0.0, 1.0) * (decoded.height - 1)).round();
+    final o = (y * decoded.width + x) * 4;
+    if (o + 2 >= decoded.rgba.length) return null;
+    return 0xFF000000 |
+        (decoded.rgba[o] << 16) |
+        (decoded.rgba[o + 1] << 8) |
+        decoded.rgba[o + 2];
+  }
+
+  /// Keys [source]'s [keyArgb] background out and writes the
+  /// result as a PNG to [out]. The source file is never
+  /// modified. Returns false on any failure (fail-soft).
+  static Future<bool> keyImageFile({
+    required File source,
+    required int keyArgb,
+    required double tolerance,
+    required File out,
+  }) async {
+    try {
+      final decoded = await decodeImageFile(source);
+      if (decoded == null) return false;
+      final keyed = keyOutColor(
+        decoded.rgba,
+        decoded.width,
+        decoded.height,
+        keyArgb: keyArgb,
+        tolerance: tolerance,
+      );
+      final png = await _rgbaToPng(keyed, decoded.width, decoded.height);
+      if (png == null) return false;
+      await out.writeAsBytes(png);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<Uint8List?> _rgbaToPng(Uint8List rgba, int w, int h) {
+    final completer = Completer<Uint8List?>();
+    ui.decodeImageFromPixels(rgba, w, h, ui.PixelFormat.rgba8888,
+        (ui.Image img) async {
+      try {
+        final data = await img.toByteData(format: ui.ImageByteFormat.png);
+        completer.complete(data?.buffer.asUint8List());
+      } catch (_) {
+        completer.complete(null);
+      } finally {
+        img.dispose();
+      }
+    });
+    return completer.future;
   }
 
   /// FFmpeg hex form of a colour for the chromakey filter.

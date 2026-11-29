@@ -27,6 +27,7 @@ import 'dart:io';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'editor_models.dart';
+import 'clip_keyframes.dart';
 
 class VideoEditorSession {
   const VideoEditorSession({
@@ -117,6 +118,11 @@ class VideoEditorSession {
         'stabBakedPath': clip.stabBakedPath,
         'stabBakedFor': clip.stabBakedFor,
         'stabBakedLevel': clip.stabBakedLevel,
+        // v1.28.0: per-clip keyframes ride along too (the
+        // same property-keyed JSON the undo snapshot uses) —
+        // re-adding them after a reopen is exactly the work
+        // this file exists to prevent.
+        'ckf': clipKeyframesToJson(clip.keyframes),
       };
 
   /// A session map → [VideoClip]; null when the map lacks a
@@ -152,6 +158,9 @@ class VideoEditorSession {
     clip.stabBakedFor = stabFor is String ? stabFor : null;
     final stabLevel = map['stabBakedLevel'];
     clip.stabBakedLevel = stabLevel is num ? stabLevel.toInt() : 0;
+    // v1.28.0: absent in pre-v1.28 sessions → no keyframes
+    // (the fail-soft parser also swallows broken entries).
+    clip.keyframes = clipKeyframesFromJson(map['ckf']);
     return clip;
   }
 }
