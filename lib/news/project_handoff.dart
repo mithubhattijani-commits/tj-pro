@@ -294,9 +294,12 @@ ChannelPreset effectivePresetFor({
     // it. The Maker preview applies the identical rule
     // (_previewPreset), so preview == export still holds.
     copy.topRibbon.text = project.headline.trim();
-    if (ticker.isNotEmpty) {
-      copy.urduRibbon.text = ticker;
-    }
+    // An empty ticker leaves the preset's own Urdu text on the red
+    // band (the channel's default ticker) — it is NOT replaced
+    // with the headline: the headline already owns the top band,
+    // and the #44b test pins this (empty ticker keeps the
+    // preset's text). Only a real pasted ticker overrides it.
+    if (ticker.isNotEmpty) copy.urduRibbon.text = ticker;
   } else {
     copy.topRibbon.text =
         ticker.isEmpty ? project.headline.trim() : ticker;

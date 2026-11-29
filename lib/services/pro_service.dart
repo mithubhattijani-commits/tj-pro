@@ -65,6 +65,12 @@ class ProService {
   /// interstitial, so a returning Pro user is already recognised
   /// when the first preload decision is made (point #10: Pro = no
   /// ads). Never throws; any failure leaves free mode.
+  ///
+  /// A signed-out session NEVER inherits a cached grant — signOut()
+  /// clears the cache, so a cache that survives to here was never
+  /// signed out: with no user loaded yet (cold start) a future
+  /// grant counts, and with a user signed in the cached user id
+  /// must match them.
   Future<void> loadCachedGrant() async {
     try {
       final SharedPreferences prefs =
@@ -72,16 +78,43 @@ class ProService {
       final int ms = prefs.getInt(_untilKey) ?? 0;
       final String cachedUser = prefs.getString(_userKey) ?? '';
       final String? currentId = SupabaseService.currentUser?.id;
-      // The cache only counts for the user it was cached under; a
-      // signed-in different user starts from free until refreshed.
-      if (ms > 0 && (currentId == null || cachedUser == currentId)) {
+      final bool unexpired =
+          ms > DateTime.now().millisecondsSinceEpoch;
+      if (currentId == null) {
+        // Cold start before auth has loaded (or a guest): the cache
+        // is the ONLY Pro signal, and the startup-order test pins
+        // that a future grant is recognised with no network. This
+        // does NOT resurrect a signed-out grant — signOut() clears
+        // the cache (see AuthService.signOut → clearCachedGrant),
+        // so a present cache here was never signed out. Expired
+        // entries stay free.
+        proUntil = unexpired
+            ? DateTime.fromMillisecondsSinceEpoch(ms)
+            : null;
+      } else if (ms > 0 && cachedUser == currentId) {
         proUntil = DateTime.fromMillisecondsSinceEpoch(ms);
-      } else if (currentId != null && cachedUser != currentId) {
+      } else {
         proUntil = null;
       }
       _syncNotifier();
     } catch (_) {
       // Cache unreadable -> free mode until a refresh succeeds.
+    }
+  }
+
+  /// Clears the cached grant (in-memory + disk). Call on sign-out so
+  /// a signed-out/guest session never keeps another user's Pro.
+  /// Never throws.
+  Future<void> clearCachedGrant() async {
+    proUntil = null;
+    _syncNotifier();
+    try {
+      final SharedPreferences prefs =
+          await SharedPreferences.getInstance();
+      await prefs.remove(_untilKey);
+      await prefs.remove(_userKey);
+    } catch (_) {
+      // Best-effort; the in-memory grant is already cleared.
     }
   }
 

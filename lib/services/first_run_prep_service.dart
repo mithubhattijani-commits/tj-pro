@@ -338,7 +338,11 @@ class FirstRunPrepService {
                 fromLang: 'ur',
                 toLang: 'en',
               );
-              ok = true;
+              // Re-verify like the other branches (Whisper/Kasheeda
+              // check their …Ready() after download): a no-throw
+              // ensure used to count as success even when the
+              // models never actually landed.
+              ok = await CaptionTranslatorService.modelsReady();
             } catch (_) {
               ok = false;
             }

@@ -1068,7 +1068,11 @@ class ChannelPresetStore {
     return null;
   }
 
-  static Future<void> saveAll(
+  /// Writes all presets to disk. Returns true on success, false
+  /// when the write failed (the caller reports it) — a failed save
+  /// must never block editing or exporting with the in-memory
+  /// presets, but it must not be silently swallowed either.
+  static Future<bool> saveAll(
     List<ChannelPreset> presets, {
     String? selectedId,
   }) async {
@@ -1078,9 +1082,9 @@ class ChannelPresetStore {
         'presets': presets.map((e) => e.toJson()).toList(),
         'selectedId': selectedId,
       }));
+      return true;
     } catch (_) {
-      // Preset persistence is a convenience; a failed save must never
-      // block editing or exporting with the in-memory presets.
+      return false;
     }
   }
 

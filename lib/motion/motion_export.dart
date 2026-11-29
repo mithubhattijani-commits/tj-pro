@@ -344,7 +344,12 @@ class MotionExportService {
       );
 
       onProgress?.call(0.75);
-      await FfmpegService.run(command);
+      final encodeResult = await FfmpegService.run(command);
+      if (!encodeResult.ok) {
+        throw StateError(
+          'Encoding failed: ${encodeResult.logs}',
+        );
+      }
 
       if (!await partialOutputFile.exists()) {
         throw StateError('Encoded output file was not created.');

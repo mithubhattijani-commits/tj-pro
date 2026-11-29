@@ -34,6 +34,7 @@ import '../services/ai_tool_charge.dart';
 import '../services/feature_gate.dart';
 import '../services/photo_pipeline.dart';
 import '../services/ffmpeg_service.dart';
+import '../services/export_settings.dart';
 import '../services/caption_service.dart';
 import '../services/pro_editor.dart';
 import '../services/fx_pack.dart';
@@ -542,6 +543,11 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   // writes; _restoreOffered keeps the offer to once per open.
   Timer? _sessionTimer;
   String _lastSessionJson = '';
+
+  /// True once this session held at least one timeline clip — the
+  /// _saveSessionSnapshot empty-timeline clear only fires then, so
+  /// an empty open never destroys a stored draft it didn't write.
+  bool _sessionHadClips = false;
   bool _restoreOffered = false;
 
   // ---- PRO tools (v2.1.0) state. Defaults = today's behaviour: every
@@ -645,7 +651,6 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   double _fxFadeIn = 0.0;
   double _fxFadeOut = 0.0;
   bool _muteOriginal = false;
-  final bool _fxReverse = false;
   bool _fxSilenceRemove = false;
   bool _fxPip = false;
   String _fxPipVideo = '';
@@ -1230,9 +1235,11 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
         final orig = _clips[k];
         // Right piece first at k+1, then the new clip at k+1
         // (the _captureFrameInsert ordering).
-        final right = orig.copy()
-          ..trimStart = trimStarts[k + 2]
-          ..trimEnd = trimEnds[k + 2];
+        final right = orig.copyWithTrim(
+          trimStarts[k + 2],
+          trimEnds[k + 2],
+        );
+        orig.sliceKeyframes(0, trimEnds[k] - orig.trimStart);
         orig.trimEnd = trimEnds[k];
         _clips.insert(k + 1, right);
         _clips.insert(k + 1, makeClip());
@@ -1768,9 +1775,9 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
             next.add(clip);
           case RangeActionKind.split:
             split++;
-            final right = clip.copy();
-            right.trimStart = action.trimStart!;
-            right.trimEnd = clip.effectiveEnd;
+            final right =
+                clip.copyWithTrim(action.trimStart!, clip.effectiveEnd);
+            clip.sliceKeyframes(0, action.effEnd! - clip.trimStart);
             clip.trimEnd = action.effEnd!;
             next
               ..add(clip)
@@ -2503,18 +2510,22 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
 
   /// Build 10 (7F): persist the current timeline + panel
   /// state as the rolling recovery draft. An emptied timeline
-  /// clears a draft WE wrote this session (the work is done /
-  /// discarded); a stored draft from BEFORE this session is
-  /// left alone here — it is the restore offer's business.
+  /// clears the draft — including a pre-existing one, once this
+  /// session actually held clips (deliberately deleting every
+  /// clip is discarding the work, not leaving it); a session
+  /// that never had clips leaves a stored draft alone, so the
+  /// restore offer survives an empty open.
   Future<void> _saveSessionSnapshot() async {
     await SafeOps.guard('editor.session_save', () async {
       if (_clips.isEmpty) {
-        if (_lastSessionJson.isNotEmpty) {
+        if (_lastSessionJson.isNotEmpty || _sessionHadClips) {
           _lastSessionJson = '';
+          _sessionHadClips = false;
           await VideoEditorRecoveryStore.clear();
         }
         return;
       }
+      _sessionHadClips = true;
       final session = VideoEditorSession(
         clips: _clips.map(VideoEditorSession.clipToMap).toList(),
         panel: _panelSnapshot(),
@@ -2605,6 +2616,12 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       );
       _flashStatus();
     } else {
+      // All clip files gone (0 restored, no SafeOps failure): drop
+      // the dead entry instead of re-offering it on every open
+      // until the 7-day expiry. A failed restore keeps the draft.
+      if (result.ok) {
+        await VideoEditorRecoveryStore.clear();
+      }
       setState(() => _status = 'Previous work could not be restored.');
       _flashStatus();
     }
@@ -3071,6 +3088,16 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   /// Projects hub's initial video ([_loadInitialVideo]) all land
   /// here, so every entry point behaves identically.
   Future<void> _addClipFile(File file) async {
+    // Documented limit (ExportLimits.maxClipsPerProject): each clip
+    // becomes a full normalised intermediate at export, so an
+    // unbounded timeline risks storage/OOM on long projects.
+    if (_clips.length >= ExportLimits.maxClipsPerProject) {
+      _setStatus(
+        'A project holds at most ${ExportLimits.maxClipsPerProject} '
+        'clips — remove one before adding another.',
+      );
+      return;
+    }
     final probe = VideoPlayerController.file(file);
     try {
       await probe.initialize();
@@ -3422,11 +3449,26 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       };
 
   void _restorePanelSnapshot(Map<String, Object?> m) {
-    double d(String k) => (m[k] as num?)?.toDouble() ?? 0;
+    // Per-field defaults MUST match the field declarations: the old
+    // `?? 0` restored speed 0, music volume 0, filter intensity 0
+    // and PIP scale 0 from any draft missing those keys.
+    double d(String k, [double fallback = 0]) =>
+        (m[k] as num?)?.toDouble() ?? fallback;
+    // Enum indexes from stored JSON are clamped, never trusted: a
+    // corrupt/out-of-range int used to throw RangeError and kill
+    // the whole restore (one bad field lost the entire session).
+    T ev<T>(List<T> values, String k, int fallback) {
+      final int i = (m[k] as num?)?.toInt() ?? fallback;
+      return values[i.clamp(0, values.length - 1)];
+    }
+
+    List<double> numList(String k) => ((m[k] as List?) ?? const [])
+        .map((e) => e is num ? e.toDouble() : 0.0)
+        .toList();
     setState(() {
-      _speed = d('speed');
+      _speed = d('speed', 1.0);
       _filter = m['filter'] as String? ?? 'Normal';
-      _filterIntensity = d('filterIntensity');
+      _filterIntensity = d('filterIntensity', 1);
       _aspect = m['aspect'] as String? ?? 'Original';
       _crossfade = m['crossfade'] as bool? ?? false;
       _text = m['text'] as String? ?? '';
@@ -3434,16 +3476,16 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       _textSizeScale = (m['textSize'] as num?)?.toDouble() ?? 1.0;
       _textColorArgb = (m['textColor'] as num?)?.toInt() ?? 0xFFFFFFFF;
       _textBgPill = m['textBg'] as bool? ?? false;
-      _musicVolume = d('musicVolume');
+      _musicVolume = d('musicVolume', 1.0);
       // v1.16.0 G3 (A3): old snapshots lack both keys.
       _musicMuted = m['musicMuted'] as bool? ?? false;
       _pipLaneLocked = m['pipLaneLocked'] as bool? ?? false;
       _autoDuck = m['autoDuck'] as bool? ?? false;
-      _tfScale = d('tfScale');
+      _tfScale = d('tfScale', 1);
       _tfX = d('tfX');
       _tfY = d('tfY');
       _tfRot = d('tfRot');
-      _tfOpacity = d('tfOpacity');
+      _tfOpacity = d('tfOpacity', 1);
       _canvasFill = m['canvasFill'] as String? ?? 'none';
       _canvasFillColor = m['canvasFillColor'] as String? ?? 'black';
       _adjBrilliance = d('adjBrilliance');
@@ -3456,37 +3498,35 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       _adjVignette = d('adjVignette');
       _adjGrain = d('adjGrain');
       _adjAuto = m['adjAuto'] as bool? ?? false;
-      _rampStart = d('rampStart');
-      _rampMid = d('rampMid');
-      _rampEnd = d('rampEnd');
+      _rampStart = d('rampStart', 1);
+      _rampMid = d('rampMid', 0.5);
+      _rampEnd = d('rampEnd', 1);
       _proRamp = m['proRamp'] as String? ?? 'None';
-      _pipOpacity = d('pipOpacity');
+      _pipOpacity = d('pipOpacity', 1);
       _pipBlend = m['pipBlend'] as String? ?? 'normal';
       _pipMask = m['pipMask'] as String? ?? 'none';
       _pipMaskFeather = d('pipMaskFeather');
       _pipMaskInvert = m['pipMaskInvert'] as bool? ?? false;
-      _pipPosition =
-          PipPosition.values[(m['pipPosition'] as num?)?.toInt() ?? 3];
+      _pipPosition = ev(PipPosition.values, 'pipPosition', 3);
       _pipFreeX = (m['pipFreeX'] as num?)?.toDouble();
       _pipFreeY = (m['pipFreeY'] as num?)?.toDouble();
       if ((_pipFreeX == null) != (_pipFreeY == null)) {
         _pipFreeX = null;
         _pipFreeY = null;
       }
-      _pipScale = d('pipScale');
+      _pipScale = d('pipScale', 0.3);
       // v1.16.0 G2: PIP window — old snapshots have no keys and
       // fall back to the full-timeline window (0 / -1).
       _pipStartSec = (m['pipStart'] as num?)?.toDouble() ?? 0;
       _pipEndSec = (m['pipEnd'] as num?)?.toDouble() ?? -1;
       _pipKeyframes = m['pipKeyframes'] as bool? ?? false;
-      _pkStartX = d('pkStartX');
-      _pkStartY = d('pkStartY');
-      _pkStartOpacity = d('pkStartOpacity');
-      _pkEndX = d('pkEndX');
-      _pkEndY = d('pkEndY');
-      _pkEndOpacity = d('pkEndOpacity');
-      _pkEasing =
-          KeyframeEasing.values[(m['pkEasing'] as num?)?.toInt() ?? 0];
+      _pkStartX = d('pkStartX', 0.7);
+      _pkStartY = d('pkStartY', 0.7);
+      _pkStartOpacity = d('pkStartOpacity', 1);
+      _pkEndX = d('pkEndX', 0.05);
+      _pkEndY = d('pkEndY', 0.05);
+      _pkEndOpacity = d('pkEndOpacity', 1);
+      _pkEasing = ev(KeyframeEasing.values, 'pkEasing', 0);
       _mainMask = m['mainMask'] as String? ?? 'none';
       _mainMaskFeather = d('mainMaskFeather');
       _mainMaskInvert = m['mainMaskInvert'] as bool? ?? false;
@@ -3499,34 +3539,33 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       _proLut = m['proLut'] as String? ?? '';
       _proTemperature = d('proTemperature');
       _proTint = d('proTint');
-      _proSaturation = d('proSaturation');
-      _proVibrance = d('proVibrance');
-      _proContrast = d('proContrast');
+      _proSaturation = d('proSaturation', 1);
+      _proVibrance = d('proVibrance', 1);
+      _proContrast = d('proContrast', 1);
       _proShadows = d('proShadows');
       _proHighlights = d('proHighlights');
       _proBrightness = d('proBrightness');
       _proExposure = d('proExposure');
       _proKeyframes = m['proKeyframes'] as bool? ?? false;
-      _kfEasing =
-          KeyframeEasing.values[(m['kfEasing'] as num?)?.toInt() ?? 0];
-      _kfStartX = d('kfStartX');
-      _kfStartY = d('kfStartY');
-      _kfStartScale = d('kfStartScale');
-      _kfStartOpacity = d('kfStartOpacity');
+      _kfEasing = ev(KeyframeEasing.values, 'kfEasing', 0);
+      _kfStartX = d('kfStartX', 0.5);
+      _kfStartY = d('kfStartY', 0.5);
+      _kfStartScale = d('kfStartScale', 1);
+      _kfStartOpacity = d('kfStartOpacity', 1);
       _kfStartRotation = d('kfStartRotation');
-      _kfEndX = d('kfEndX');
-      _kfEndY = d('kfEndY');
-      _kfEndScale = d('kfEndScale');
-      _kfEndOpacity = d('kfEndOpacity');
+      _kfEndX = d('kfEndX', 0.5);
+      _kfEndY = d('kfEndY', 0.5);
+      _kfEndScale = d('kfEndScale', 1);
+      _kfEndOpacity = d('kfEndOpacity', 1);
       _kfEndRotation = d('kfEndRotation');
       _proStabilize = m['proStabilize'] as bool? ?? false;
       _stabLevel = (m['stabLevel'] as num?)?.toInt() ?? 0;
       _proTransition = m['proTransition'] as String? ?? 'fade';
-      _proTransitionDur = d('proTransitionDur');
+      _proTransitionDur = d('proTransitionDur', 0.5);
       _proChroma = m['proChroma'] as bool? ?? false;
       _proChromaColor = m['proChromaColor'] as String? ?? 'green';
-      _proChromaSimilarity = d('proChromaSimilarity');
-      _proChromaBlend = d('proChromaBlend');
+      _proChromaSimilarity = d('proChromaSimilarity', 0.3);
+      _proChromaBlend = d('proChromaBlend', 0.1);
       _proChromaBgKind = m['proChromaBgKind'] as String? ?? 'color';
       _proChromaBgColor = m['proChromaBgColor'] as String? ?? '#00FF00';
       _proChromaBgImage = m['proChromaBgImage'] as String?;
@@ -3537,23 +3576,19 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       _proBgColor = m['proBgColor'] as String? ?? '#00FF00';
       _proBgImage = m['proBgImage'] as String?;
       _trackSticker = m['trackSticker'] as String? ?? '';
-      _fxVoice = VoiceFx.values[(m['fxVoice'] as num?)?.toInt() ?? 0];
+      _fxVoice = ev(VoiceFx.values, 'fxVoice', 0);
       _fxFadeIn = d('fxFadeIn');
       _fxFadeOut = d('fxFadeOut');
       _muteOriginal = m['muteOriginal'] as bool? ?? false;
       _fxSilenceRemove = m['fxSilenceRemove'] as bool? ?? false;
       _fxPip = m['fxPip'] as bool? ?? false;
-      _fxShake = ShakeFx.values[(m['fxShake'] as num?)?.toInt() ?? 0];
+      _fxShake = ev(ShakeFx.values, 'fxShake', 0);
       _fxQuality = (m['fxQuality'] as num?)?.toInt() ?? 0;
-      _aicutThresholdDb = d('aicutThresholdDb');
-      _aicutMinSilenceSec = d('aicutMinSilenceSec');
+      _aicutThresholdDb = d('aicutThresholdDb', -35);
+      _aicutMinSilenceSec = d('aicutMinSilenceSec', 0.4);
       _newsEnabled = m['newsEnabled'] as bool? ?? false;
-      _markers = ((m['markers'] as List?) ?? const [])
-          .map((e) => (e as num).toDouble())
-          .toList();
-      _beats = ((m['beats'] as List?) ?? const [])
-          .map((e) => (e as num).toDouble())
-          .toList();
+      _markers = numList('markers');
+      _beats = numList('beats');
       _beatSourceMusic = m['beatMusic'] as bool? ?? false;
       _beatSourcePath = m['beatPath'] as String?;
       // v1.14.0 T3: absent in pre-v1.14 drafts → null/empty.
@@ -3824,12 +3859,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       }
       _pushHistory();
       setState(() {
-        final nc = VideoClip(File(muxed), clip.duration, clip.aspectRatio);
-        nc.trimStart = clip.trimStart;
-        nc.trimEnd = clip.trimEnd;
-        nc.volume = clip.volume;
-        nc.muted = clip.muted;
-        nc.detachedAudioPath = clip.detachedAudioPath;
+        final nc = clip.copyWithFile(File(muxed));
         _clips[idx] = nc;
       });
       _setStatus(voice ? 'Voice enhanced.' : 'Noise reduced.');
@@ -3893,13 +3923,13 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       );
       _pushHistory();
       setState(() {
-        final nc = VideoClip(
+        final nc = clip.copyWithFile(
           File(outPath),
-          Duration(milliseconds: (clip.effectiveDuration * 2000).round()),
-          clip.aspectRatio,
+          duration: Duration(
+            milliseconds: (clip.effectiveDuration * 2000).round(),
+          ),
+          resetTrims: true,
         );
-        nc.volume = clip.volume;
-        nc.muted = clip.muted;
         _clips[idx] = nc;
       });
       _setStatus('Smooth Slow-Mo ready — the clip is now at 0.5x speed.');
@@ -4329,7 +4359,8 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       setState(() {
         if (inside > 0.3 && inside < clip.effectiveDuration - 0.3) {
           // Split at the playhead: [first][still][second].
-          final second = clip.copy()..trimStart = posSec;
+          final second = clip.copyWithTrim(posSec, clip.effectiveEnd);
+          clip.sliceKeyframes(0, posSec - clip.trimStart);
           clip.trimEnd = posSec;
           _clips.insert(idx + 1, second);
           _clips.insert(idx + 1, still);
@@ -4386,13 +4417,13 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       }
       _pushHistory();
       setState(() {
-        final nc = VideoClip(
+        final nc = clip.copyWithFile(
           File(out),
-          Duration(milliseconds: (clip.effectiveDuration * 1000).round()),
-          clip.aspectRatio,
+          duration: Duration(
+            milliseconds: (clip.effectiveDuration * 1000).round(),
+          ),
+          resetTrims: true,
         );
-        nc.volume = clip.volume;
-        nc.muted = clip.muted;
         _clips[idx] = nc;
       });
       _setStatus('Clip reversed.');
@@ -4436,13 +4467,15 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       }
       _pushHistory();
       setState(() {
-        final nc = VideoClip(
+        final nc = clip.copyWithFile(
           File(out),
-          Duration(milliseconds: (clip.effectiveDuration * 1000).round()),
-          flip ? clip.aspectRatio : 1 / clip.aspectRatio,
+          duration: Duration(
+            milliseconds: (clip.effectiveDuration * 1000).round(),
+          ),
+          aspectRatio:
+              flip ? clip.aspectRatio : 1 / clip.aspectRatio,
+          resetTrims: true,
         );
-        nc.volume = clip.volume;
-        nc.muted = clip.muted;
         _clips[idx] = nc;
       });
       _setStatus(flip ? 'Clip flipped.' : 'Clip rotated 90°.');
@@ -4488,13 +4521,13 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       }
       _pushHistory();
       setState(() {
-        final nc = VideoClip(
+        final nc = clip.copyWithFile(
           File(out),
-          Duration(milliseconds: (clip.effectiveDuration * 1000).round()),
-          clip.aspectRatio,
+          duration: Duration(
+            milliseconds: (clip.effectiveDuration * 1000).round(),
+          ),
+          resetTrims: true,
         );
-        nc.volume = clip.volume;
-        nc.muted = clip.muted;
         _clips[idx] = nc;
       });
       _setStatus('HD Enhance ready (2x upscale + sharpen).');
@@ -5373,14 +5406,11 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
     final target = res.index;
     final clip = _clips[target];
     final mid = res.cutFileSec;
-    final second = VideoClip(clip.file, clip.duration, clip.aspectRatio);
-    second.volume = clip.volume;
-    second.muted = clip.muted;
-    second.isPhoto = clip.isPhoto;
-    second.kenBurns = clip.kenBurns;
-    second.kbZoomIn = clip.kbZoomIn;
-    second.trimStart = mid;
-    second.trimEnd = clip.effectiveEnd;
+    // The second part carries only the keyframes inside its own
+    // range (copyWithTrim slices + rebases them); the first part
+    // keeps only [0, mid - trimStart).
+    final second = clip.copyWithTrim(mid, clip.effectiveEnd);
+    clip.sliceKeyframes(0, mid - clip.trimStart);
     _pushHistory();
     clip.trimEnd = mid;
     setState(() {
@@ -6276,8 +6306,6 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   @override
   set fxQuality(int value) => _fxQuality = value;
   @override
-  bool get fxReverse => _fxReverse;
-  @override
   ShakeFx get fxShake => _fxShake;
   @override
   set fxShake(ShakeFx value) => _fxShake = value;
@@ -6812,7 +6840,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       _stabBakeProgress = 0;
     });
     var done = 0;
-    String? failure;
+    final failures = <String>[];
     for (final i in targets) {
       if (_stabBakeCancel) break;
       final clip = _clips[i];
@@ -6842,12 +6870,13 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
           clip.stabBakedLevel = _stabLevel;
           done++;
         } else {
-          failure = 'Clip ${i + 1} could not be stabilized.';
-          break;
+          // One clip failing must not abandon the rest of the
+          // batch — keep baking the remaining clips and report
+          // every failure at the end.
+          failures.add('Clip ${i + 1}');
         }
       } catch (e) {
-        failure = 'Clip ${i + 1} could not be stabilized: $e';
-        break;
+        failures.add('Clip ${i + 1}');
       }
       if (mounted) {
         setState(() => _stabBakeProgress = done / targets.length);
@@ -6862,9 +6891,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
         'clip(s) baked. Bake again any time from the Stabilizer '
         'tool.',
       );
-    } else if (failure != null) {
+    } else if (failures.isNotEmpty) {
       _setStatus(
-        '$failure ${done > 0 ? '$done clip(s) baked. ' : ''}'
+        '${failures.join(', ')} could not be stabilized. '
+        '${done > 0 ? '$done clip(s) baked. ' : ''}'
         'Unbaked clips export without stabilization.',
       );
     } else {

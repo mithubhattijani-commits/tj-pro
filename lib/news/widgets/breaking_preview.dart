@@ -173,12 +173,18 @@ class BreakingTemplatePreview extends StatelessWidget {
     required this.preset,
     this.fontReady = false,
     this.height = 320,
+    this.aspectRatio = 9 / 16,
   });
 
   final BreakingTemplate template;
   final ChannelPreset preset;
   final bool fontReady;
   final double height;
+
+  /// Frame aspect (width / height): 9/16 portrait (default) or
+  /// 16/9 landscape (News Maker aspect switch). Bands are
+  /// height-fractions, so only the width follows it.
+  final double aspectRatio;
 
   String? _kasheeda(String text) =>
       fontReady && _hasArabic(text)
@@ -188,7 +194,7 @@ class BreakingTemplatePreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final h = height;
-    final w = h * 9 / 16;
+    final w = h * aspectRatio;
     final isCombo =
         template.variant == BreakingVariant.breakingTickerCombo;
     final bannerH = switch (template.variant) {
@@ -653,6 +659,7 @@ class VideoIntroPreview extends StatefulWidget {
     this.direction = RibbonDirection.rtl,
     this.fontReady = false,
     this.height = 320,
+    this.aspectRatio = 9 / 16,
   });
 
   final VideoIntroTemplate template;
@@ -661,6 +668,10 @@ class VideoIntroPreview extends StatefulWidget {
   final RibbonDirection direction;
   final bool fontReady;
   final double height;
+
+  /// Frame aspect (width / height): 9/16 portrait (default) or
+  /// 16/9 landscape (News Maker aspect switch).
+  final double aspectRatio;
 
   @override
   State<VideoIntroPreview> createState() => _VideoIntroPreviewState();
@@ -720,7 +731,7 @@ class _VideoIntroPreviewState extends State<VideoIntroPreview> {
   @override
   Widget build(BuildContext context) {
     final h = widget.height;
-    final w = h * 9 / 16;
+    final w = h * widget.aspectRatio;
     final tickerH = (h * 0.055).clamp(26.0, 44.0);
     final controller = _controller;
     return Container(
@@ -897,11 +908,16 @@ class ClassicPreview extends StatelessWidget {
     required this.preset,
     this.fontReady = false,
     this.height = 320,
+    this.aspectRatio = 9 / 16,
   });
 
   final ChannelPreset preset;
   final bool fontReady;
   final double height;
+
+  /// Frame aspect (width / height): 9/16 portrait (default) or
+  /// 16/9 landscape (News Maker aspect switch).
+  final double aspectRatio;
 
   String? _kasheeda(String text) =>
       fontReady && _hasArabic(text)
@@ -911,7 +927,7 @@ class ClassicPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final h = height;
-    final w = h * 9 / 16;
+    final w = h * aspectRatio;
     final topBarH = h * 0.07;
     final tickerH = (h * 0.055).clamp(26.0, 44.0);
     const gap = 6.0;

@@ -183,10 +183,16 @@ class ReelExportService {
     double to, {
     int? expectedMs,
     void Function(double progress)? onProgress,
+    // Export-speed: true when this stage's output is re-encoded
+    // by a later stage of the same export (see
+    // FfmpegService.applyEncodePolicy). The final encode of an
+    // export always passes false.
+    bool intermediate = false,
   }) async {
     final res = await FfmpegService.run(
       command,
       expectedMs: expectedMs,
+      intermediate: intermediate,
       onProgress: expectedMs == null
           ? null
           : (p) => onProgress?.call(from + p * (to - from)),
@@ -336,14 +342,27 @@ class ReelExportService {
       double from,
       double to, {
       int? expectedMs,
+      bool intermediate = false,
     }) =>
         _runStage(
           command,
           from,
           to,
           expectedMs: expectedMs,
+          intermediate: intermediate,
           onProgress: onProgress,
         );
+
+    // Export-speed (v1.28.0 audit): when the project has
+    // subtitles, step 7 burns captions LAST, so every video
+    // stage before it is an intermediate whose output is
+    // re-encoded once more — those stages run at the ultrafast
+    // preset (same CRF 23, same thread cap) instead of
+    // veryfast. Measured ~1.5x per intermediate pass with no
+    // visible quality change in the final file. When there are
+    // no subtitles there is no guaranteed later encode, so
+    // every stage keeps the historical veryfast preset.
+    final bool fastIntermediates = project.subtitles.isNotEmpty;
 
     // Validate BEFORE touching path_provider, so a bad project fails
     // cleanly even in a plain unit test.
@@ -560,6 +579,7 @@ class ReelExportService {
           stageFrom,
           stageTo,
           expectedMs: isPhoto ? 5000 : effClipMs,
+          intermediate: fastIntermediates,
         );
         if (!res.ok) {
           return ReelExportResult(
@@ -600,7 +620,12 @@ class ReelExportService {
         );
         var transitionDone = false;
         if (xfadeCmd != null) {
-          final res = await runStage(xfadeCmd, 0.25, 0.30);
+          final res = await runStage(
+            xfadeCmd,
+            0.25,
+            0.30,
+            intermediate: fastIntermediates,
+          );
           if (res.ok) {
             await advanceTo(merged);
             transitionDone = true;
@@ -880,6 +905,7 @@ class ReelExportService {
           0.48,
           0.55,
           expectedMs: reelMs,
+          intermediate: fastIntermediates,
         );
         if (res.ok) {
           await advanceTo(chromaOut);
@@ -932,6 +958,7 @@ class ReelExportService {
           0.56,
           0.58,
           expectedMs: reelMs,
+          intermediate: fastIntermediates,
         );
         if (res.ok) {
           await advanceTo(mediaOut);
@@ -1005,6 +1032,7 @@ class ReelExportService {
             0.57,
             0.58,
             expectedMs: reelMs,
+            intermediate: fastIntermediates,
           );
           if (res.ok) {
             await advanceTo(fxOut);
@@ -1072,6 +1100,7 @@ class ReelExportService {
           settings: effectiveSettings,
           reelMs: reelMs,
           onProgress: onProgress,
+          intermediate: fastIntermediates,
           overrides: project.elementOverrides,
           // v1.5.1 (#49/#51/#52): the project's editable ticker
           // label + chosen fonts + Library Text Styles.
@@ -1117,6 +1146,7 @@ class ReelExportService {
             0.58,
             0.68,
             expectedMs: reelMs,
+            intermediate: fastIntermediates,
           );
           if (res.ok) {
             await advanceTo(templated);
@@ -1152,6 +1182,7 @@ class ReelExportService {
           settings: effectiveSettings,
           reelMs: reelMs,
           onProgress: onProgress,
+          intermediate: fastIntermediates,
         );
         if (logoDone != null) await advanceTo(logoDone);
       }
@@ -1174,6 +1205,7 @@ class ReelExportService {
         settings: effectiveSettings,
         reelMs: reelMs,
         onProgress: onProgress,
+        intermediate: fastIntermediates,
         overrides: project.elementOverrides,
       );
       if (watermarkDone != null) await advanceTo(watermarkDone);
@@ -1209,6 +1241,7 @@ class ReelExportService {
           notes: notes,
           reelMs: reelMs,
           onProgress: onProgress,
+          intermediate: fastIntermediates,
         );
         if (reporterDone != null) await advanceTo(reporterDone);
         step('Reporter done.', 0.80);
@@ -1246,6 +1279,7 @@ class ReelExportService {
             settings: effectiveSettings,
             reelMs: reelMs,
             onProgress: onProgress,
+            intermediate: fastIntermediates,
           );
           if (pipDone != null) await advanceTo(pipDone);
           step('PIP done.', 0.80);
@@ -1475,6 +1509,8 @@ class ReelExportService {
     ExportSettings settings = const ExportSettings(),
     int? reelMs,
     void Function(double progress)? onProgress,
+    // Export-speed: true when a later stage re-encodes this output.
+    bool intermediate = false,
     Map<String, ElementOverride> overrides = const {},
     // v1.5.1 opt-ins (fixes #49/#51/#52) — forwarded verbatim to
     // renderParityAssets; all default to the historic behaviour.
@@ -1740,6 +1776,7 @@ class ReelExportService {
         0.58,
         0.76,
         expectedMs: reelMs,
+        intermediate: intermediate,
         onProgress: onProgress,
       );
       if (res.ok) return parityOut;
@@ -1770,6 +1807,8 @@ class ReelExportService {
     required List<String> notes,
     int? reelMs,
     void Function(double progress)? onProgress,
+    // Export-speed: true when a later stage re-encodes this output.
+    bool intermediate = false,
   }) async {
     try {
       if (!await File(photoPath).exists()) {
@@ -1811,6 +1850,7 @@ class ReelExportService {
         0.79,
         0.80,
         expectedMs: reelMs,
+        intermediate: intermediate,
         onProgress: onProgress,
       );
       if (res.ok) return reporterOut;
@@ -1835,6 +1875,8 @@ class ReelExportService {
     ExportSettings settings = const ExportSettings(),
     int? reelMs,
     void Function(double progress)? onProgress,
+    // Export-speed: true when a later stage re-encodes this output.
+    bool intermediate = false,
   }) async {
     final logoOut = p.join(dir.path, 'reel_logo_$stamp.mp4');
     try {
@@ -1884,6 +1926,7 @@ class ReelExportService {
             0.70,
             0.78,
             expectedMs: reelMs,
+            intermediate: intermediate,
             onProgress: onProgress,
           );
           if (makerRes.ok) return logoOut;
@@ -1984,6 +2027,7 @@ class ReelExportService {
           0.70,
           0.78,
           expectedMs: reelMs,
+          intermediate: intermediate,
           onProgress: onProgress,
         );
         if (res.ok) return logoOut;
@@ -2011,6 +2055,7 @@ class ReelExportService {
             0.70,
             0.78,
             expectedMs: reelMs,
+            intermediate: intermediate,
             onProgress: onProgress,
           );
           if (res.ok) return logoOut;
@@ -2058,6 +2103,7 @@ class ReelExportService {
           0.70,
           0.78,
           expectedMs: reelMs,
+          intermediate: intermediate,
           onProgress: onProgress,
         );
         if (res.ok) return logoOut;
@@ -2097,6 +2143,7 @@ class ReelExportService {
             0.70,
             0.78,
             expectedMs: reelMs,
+            intermediate: intermediate,
             onProgress: onProgress,
           );
           if (res.ok) return logoOut;
@@ -2149,6 +2196,7 @@ class ReelExportService {
         0.70,
         0.78,
         expectedMs: reelMs,
+        intermediate: intermediate,
         onProgress: onProgress,
       );
       if (res.ok) return logoOut;
@@ -2175,6 +2223,8 @@ class ReelExportService {
     ExportSettings settings = const ExportSettings(),
     int? reelMs,
     void Function(double progress)? onProgress,
+    // Export-speed: true when a later stage re-encodes this output.
+    bool intermediate = false,
     Map<String, ElementOverride> overrides = const {},
   }) async {
     if (!preset.watermarkEnabled) return null;
@@ -2233,6 +2283,7 @@ class ReelExportService {
         0.78,
         0.80,
         expectedMs: reelMs,
+        intermediate: intermediate,
         onProgress: onProgress,
       );
       if (res.ok) return wmOut;
@@ -2299,6 +2350,8 @@ class ReelExportService {
     ExportSettings settings = const ExportSettings(),
     int? reelMs,
     void Function(double progress)? onProgress,
+    // Export-speed: true when a later stage re-encodes this output.
+    bool intermediate = false,
   }) async {
     final pipOut = p.join(dir.path, 'reel_pip_$stamp.mp4');
     try {
@@ -2314,6 +2367,7 @@ class ReelExportService {
         0.80,
         0.80,
         expectedMs: reelMs,
+        intermediate: intermediate,
         onProgress: onProgress,
       );
       if (res.ok) return pipOut;

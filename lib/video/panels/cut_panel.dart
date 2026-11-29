@@ -88,10 +88,10 @@ class CutPanel extends StatelessWidget {
     host.pushHistory();
     final parts = <VideoClip>[];
     if (cs > start + 0.05) {
-      parts.add(clip.copy()..trimEnd = cs);
+      parts.add(clip.copyWithTrim(start, cs));
     }
     if (ce < end - 0.05) {
-      parts.add(clip.copy()..trimStart = ce);
+      parts.add(clip.copyWithTrim(ce, end));
     }
     host.update(() {
       host.clips.replaceRange(idx, idx + 1, parts);

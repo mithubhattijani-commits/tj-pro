@@ -84,6 +84,12 @@ class AdjustPanel extends StatelessWidget {
                   host.curvePoints.updateAll(
                     (_, _) => [const Offset(0, 0), const Offset(1, 1)],
                   );
+                  // HSL is part of Adjust too — the old Reset left
+                  // per-color HSL edits in place, so "Reset" did
+                  // not actually reset the panel.
+                  host.hslAdjustments =
+                      List.generate(8, (_) => [0.0, 1.0, 0.0]);
+                  host.hslSelectedColor = 0;
                 });
                 host.schedulePixelPreview();
               },

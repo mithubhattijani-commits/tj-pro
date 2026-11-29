@@ -200,7 +200,6 @@ abstract class VideoEditorController {
   set fxPipVideo(String value);
   int get fxQuality;
   set fxQuality(int value);
-  bool get fxReverse;
   ShakeFx get fxShake;
   set fxShake(ShakeFx value);
   bool get fxSilenceRemove;

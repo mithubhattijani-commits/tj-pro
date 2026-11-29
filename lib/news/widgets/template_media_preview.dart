@@ -88,9 +88,17 @@ class TemplateMediaPreview extends StatefulWidget {
     this.logoRotate = true,
     this.gradeEffect,
     this.onPlayerController,
+    this.aspectRatio = 9 / 16,
   });
 
   final ChannelPreset preset;
+
+  /// Frame aspect (width / height) this preview lays out for —
+  /// 9/16 portrait (default) or 16/9 landscape (News Maker
+  /// aspect switch). Width, ParityGeometry reference frame and
+  /// scale factors all follow it, matching the export at the
+  /// same aspect.
+  final double aspectRatio;
 
   /// v1.5.0 (#33): the project's manual element overrides — the
   /// furniture preview receives them, the media layer is moved /
@@ -211,7 +219,8 @@ class _TemplateMediaPreviewState extends State<TemplateMediaPreview> {
   Widget build(BuildContext context) {
     final preset = widget.preset;
     final h = widget.height;
-    final w = h * 9 / 16;
+    final w = h * widget.aspectRatio;
+    final landscape = widget.aspectRatio >= 1;
     final first = _firstExisting;
 
     // --- Main-area geometry: the SAME fractions/clamps the real
@@ -219,14 +228,14 @@ class _TemplateMediaPreviewState extends State<TemplateMediaPreview> {
     // the shared ParityGeometry — replicated, never re-drawn.
     final isFinal3 = preset.finalIs3Ribbon;
     final g = ParityGeometry(
-      1080,
-      1920,
+      landscape ? 1920 : 1080,
+      landscape ? 1080 : 1920,
       variant: isFinal3 ? ParityVariant.final3 : ParityVariant.classic2,
       overrides: widget.elementOverrides,
     );
     final mediaOv = overrideFor(widget.elementOverrides, NewsElement.media);
-    final scaleW = w / 1080;
-    final scaleH = h / 1920;
+    final scaleW = w / (landscape ? 1920 : 1080);
+    final scaleH = h / (landscape ? 1080 : 1920);
     final ribbonH = (g.ribbonH * scaleH).clamp(22.0, 200.0);
     final f3TopH = (g.f3TopH * scaleH).clamp(12.0, 200.0);
     final f3MidH = (g.f3MidH * scaleH).clamp(18.0, 200.0);
@@ -494,17 +503,25 @@ Map<String, Rect> finalElementRects({
   required double h,
 }) {
   final isFinal3 = preset.finalIs3Ribbon;
+  // Reference frame follows the frame's orientation (1080×1920
+  // portrait, 1920×1080 landscape) — the same split
+  // ParityGeometry itself uses, so drag handles land on the
+  // elements the preview draws at either aspect.
+  final landscape = h < w;
+  final refW = landscape ? 1920.0 : 1080.0;
+  final refH = landscape ? 1080.0 : 1920.0;
   final g = ParityGeometry(
-    1080,
-    1920,
+    refW,
+    refH,
     variant: isFinal3 ? ParityVariant.final3 : ParityVariant.classic2,
     overrides: overrides,
   );
-  final sx = w / 1080;
-  final sy = h / 1920;
+  final sx = w / refW;
+  final sy = h / refH;
   Rect scale(Rect r) =>
       Rect.fromLTWH(r.left * sx, r.top * sy, r.width * sx, r.height * sy);
-  final top = isFinal3 ? g.f3TopStrip : Rect.fromLTWH(0, 0, 1080, 1920 * 0.055);
+  final top =
+      isFinal3 ? g.f3TopStrip : Rect.fromLTWH(0, 0, refW, refH * 0.055);
   final mid = isFinal3 ? g.f3MidStrip : g.urduStrip;
   final bot = isFinal3 ? g.f3BotStrip : g.englishStrip;
   return {

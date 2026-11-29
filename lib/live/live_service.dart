@@ -31,6 +31,7 @@ import 'package:rtmp_streaming/rtmp_streaming.dart';
 
 import 'news_template.dart';
 import 'stream_key_store.dart';
+import '../news/channel_preset.dart';
 
 /// Per-platform live state shown in the UI.
 enum LiveDestinationState { stopped, starting, live, failed }
@@ -333,6 +334,12 @@ class LiveService {
   /// second: the ticker slides, the clock ticks, the logo slowly
   /// rotates when enabled. Every refresh is best-effort — a failure
   /// only skips that frame, it never stops the stream.
+  ///
+  /// The overlay renders the Final 3-Ribbon (templateKind
+  /// 'nigraanFinal') from the live template's fields — the old code
+  /// called the renderer with no templateKind/preset, so it fell
+  /// back to the single bottom ticker strip and the live broadcast
+  /// never showed the Final 3-Ribbon the News Maker promises.
   void _startOverlayLoop() {
     _overlayTimer?.cancel();
     _tickerPx = 0;
@@ -345,8 +352,11 @@ class LiveService {
         try {
           final dir = await getTemporaryDirectory();
           _tickerPx += 45;
+          final preset = _livePreset();
           final file = await renderLiveTemplateImage(
             template: _template,
+            templateKind: 'nigraanFinal',
+            preset: preset,
             tickerPx: _tickerPx,
             now: DateTime.now(),
             dir: dir,
@@ -360,6 +370,30 @@ class LiveService {
         }
       },
     );
+  }
+
+  /// Maps the Live Studio's own template model onto the Final
+  /// 3-Ribbon preset the renderer understands — the two models
+  /// stay separate (Live edits must not rewrite News Maker
+  /// presets), but the live overlay now shows the same bands:
+  /// yellow top = current story, red middle = Urdu ticker,
+  /// navy bottom = English ticker.
+  ChannelPreset _livePreset() {
+    final preset = ChannelPreset.nigraanTv();
+    final headline = _template.breakingHeadline.trim();
+    final ticker = _template.tickerText.trim();
+    final english = _template.lowerTitle.trim();
+    if (headline.isNotEmpty) preset.topRibbon.text = headline;
+    if (ticker.isNotEmpty) {
+      preset.urduRibbon.text = ticker;
+    } else if (headline.isNotEmpty) {
+      preset.urduRibbon.text = headline;
+    }
+    if (english.isNotEmpty) preset.englishRibbon.text = english;
+    if (_template.logoPath != null) {
+      preset.logoPath = _template.logoPath;
+    }
+    return preset;
   }
 
   void _startStatsLoop() {

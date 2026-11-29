@@ -15,10 +15,16 @@ class MusicPanel extends StatelessWidget {
   const MusicPanel(this.host, {super.key});
 
   /// Audio › Music extras (§6.8 ducking + §6.9 volume keyframes).
+  ///
+  /// Keyframe times are TIMELINE times: the export envelope
+  /// evaluates `t` on the whole-project timeline, so the point
+  /// must be captured from [host.globalPositionSec], not from
+  /// the player controller's file-local position (the old code
+  /// captured the file-local time — every point landed at the
+  /// wrong place whenever the playhead was past clip 1, or the
+  /// selected clip was trimmed).
   List<Widget> buildChildren(BuildContext context) {
-    final posSec = host.controller != null && host.controller!.value.isInitialized
-        ? host.controller!.value.position.inMilliseconds / 1000
-        : 0.0;
+    final posSec = host.globalPositionSec;
     return [
       const Divider(height: 32),
       SwitchListTile(

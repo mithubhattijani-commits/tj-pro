@@ -817,8 +817,11 @@ class StoreService {
   }
 
   /// Download [item] into `documents/tj_pro_store/<Category>/` and
-  /// return the file, or null when the download failed or produced a
-  /// zero-byte file (deleted in that case). Never throws.
+  /// return the file, or null when the download failed, produced a
+  /// zero-byte file, or produced a file whose content does not
+  /// match the item (a Drive virus-scan warning page is HTML, not
+  /// the item — it used to pass the old "HTTP 200 + size > 0"
+  /// check, and coins were then spent on it). Never throws.
   Future<File?> _downloadItem(StoreItem item) async {
     File? partial;
     try {
@@ -830,7 +833,9 @@ class StoreService {
       partial = file;
       if (await file.exists()) {
         final size = await file.length();
-        if (size > 0) return file;
+        if (size > 0 && await _downloadLooksValid(file, item)) {
+          return file;
+        }
         await file.delete();
       }
       final client = http.Client();
@@ -857,12 +862,79 @@ class StoreService {
         await file.delete();
         return null;
       }
+      if (!await _downloadLooksValid(file, item)) {
+        await file.delete();
+        return null;
+      }
       return file;
     } catch (_) {
       try {
         if (partial != null && await partial.exists()) await partial.delete();
       } catch (_) {}
       return null;
+    }
+  }
+
+  /// Content check for a downloaded store file: rejects HTML
+  /// (Drive warning/404 pages) and, for known extensions, files
+  /// whose magic bytes do not match the extension. Reads only the
+  /// first bytes — never the whole file. Unknown extensions get
+  /// the HTML check only. Never throws (false on any doubt).
+  Future<bool> _downloadLooksValid(File file, StoreItem item) async {
+    try {
+      final List<int> head = await file
+          .openRead(0, 16)
+          .fold<List<int>>(<int>[], (a, c) => a..addAll(c));
+      if (head.isEmpty) return false;
+      // Any file starting with '<' is markup, never a store item.
+      if (head[0] == 0x3C) return false;
+      bool has(List<int> magic, [int offset = 0]) {
+        if (head.length < offset + magic.length) return false;
+        for (var i = 0; i < magic.length; i++) {
+          if (head[offset + i] != magic[i]) return false;
+        }
+        return true;
+      }
+
+      final String ext =
+          item.name.split('.').last.toLowerCase().trim();
+      switch (ext) {
+        case 'png':
+          return has([0x89, 0x50, 0x4E, 0x47]);
+        case 'jpg':
+        case 'jpeg':
+          return has([0xFF, 0xD8, 0xFF]);
+        case 'gif':
+          return has([0x47, 0x49, 0x46, 0x38]);
+        case 'webp':
+          return has([0x52, 0x49, 0x46, 0x46]) &&
+              has([0x57, 0x45, 0x42, 0x50], 8);
+        case 'mp3':
+          return has([0x49, 0x44, 0x33]) ||
+              (head.length >= 2 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0);
+        case 'wav':
+          return has([0x52, 0x49, 0x46, 0x46]) &&
+              has([0x57, 0x41, 0x56, 0x45], 8);
+        case 'mp4':
+        case 'm4v':
+        case 'mov':
+          return has([0x66, 0x74, 0x79, 0x70], 4);
+        case 'zip':
+          return has([0x50, 0x4B, 0x03, 0x04]);
+        case 'pdf':
+          return has([0x25, 0x50, 0x44, 0x46]);
+        case 'ttf':
+          return has([0x00, 0x01, 0x00, 0x00]) ||
+              has([0x74, 0x72, 0x75, 0x65]);
+        case 'otf':
+          return has([0x4F, 0x54, 0x54, 0x4F]);
+        case 'json':
+          return head[0] == 0x7B || head[0] == 0x5B;
+        default:
+          return true;
+      }
+    } catch (_) {
+      return false;
     }
   }
 

@@ -36,6 +36,7 @@
 library;
 
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 // UndoHistory is hidden from material: the name belongs to
@@ -96,6 +97,19 @@ const List<String> _kStyleIds = [
   'bounceIn',
   'flashLabel',
   'pulse',
+];
+
+/// Exit-only style ids. Entrances must never be offered as exits:
+/// e.g. 'fadeIn' as an exit makes the layer vanish at the exit
+/// window's start and fade back in. 'fadeOut' is the only true
+/// fade exit in AnimPresets.
+const List<String> _kExitStyleIds = [
+  'none',
+  'fadeOut',
+  'slideUp',
+  'slideDown',
+  'slideLeft',
+  'slideRight',
 ];
 
 /// Font choices: null = the template's default rendering.
@@ -419,8 +433,11 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
         'motion_lagao_${DateTime.now().millisecondsSinceEpoch}',
       ));
       await dir.create(recursive: true);
+      // The overlay must be TRANSPARENT: render the scene with its
+      // background removed (the M6 export's motionTransparentScene),
+      // or the PIP is a solid 1280x720 rectangle covering the video.
       final frames = await renderMotionFrames(
-        _scene,
+        motionTransparentScene(_scene),
         fps: 24,
         images: _images,
       );
@@ -431,28 +448,53 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
       }
       final pattern = p.join(dir.path, 'f%04d.png');
       final webmPath = p.join(dir.path, 'motion.webm');
-      final webm = await FfmpegService.run(
-        '-y -framerate 24 -i ${FfmpegService.q(pattern)} '
-        '-c:v libvpx-vp9 -pix_fmt yuva420p -b:v 2M '
-        '${FfmpegService.q(webmPath)}',
-      );
       String? outPath;
       var note = '';
-      if (webm.ok && await File(webmPath).exists()) {
+      // Only attempt the transparent WebM when the probe has not
+      // already proven it unsupported on this device.
+      final webmSupported = MotionAlphaProbe.webmAlpha != false;
+      var webmOk = false;
+      if (webmSupported) {
+        final webm = await FfmpegService.run(
+          '-y -framerate 24 -i ${FfmpegService.q(pattern)} '
+          '-c:v libvpx-vp9 -pix_fmt yuva420p -b:v 2M '
+          '${FfmpegService.q(webmPath)}',
+        );
+        final webmFile = File(webmPath);
+        webmOk = webm.ok &&
+            await webmFile.exists() &&
+            (await webmFile.length()) > 0;
+      }
+      if (webmOk) {
         outPath = webmPath;
-        note = 'Transparent (WebM) overlay created — in the Video '
-            'the PIP layer has been placed in the Editor.';
+        note = 'Transparent (WebM) overlay created — added to the '
+            'Video Editor as a PIP layer.';
       } else {
+        // MP4 has no alpha channel: re-render the frames WITH the
+        // scene's background, or the fallback would be a black box.
+        final opaqueFrames = await renderMotionFrames(
+          _scene,
+          fps: 24,
+          images: _images,
+        );
+        for (var i = 0; i < opaqueFrames.length; i++) {
+          await File(p.join(
+                  dir.path, 'f${i.toString().padLeft(4, '0')}.png'))
+              .writeAsBytes(opaqueFrames[i]);
+        }
         final mp4Path = p.join(dir.path, 'motion.mp4');
         final mp4 = await FfmpegService.run(
           '-y -framerate 24 -i ${FfmpegService.q(pattern)} '
           '-c:v libx264 -pix_fmt yuv420p '
           '${FfmpegService.q(mp4Path)}',
         );
-        if (mp4.ok && await File(mp4Path).exists()) {
+        final mp4File = File(mp4Path);
+        if (mp4.ok &&
+            await mp4File.exists() &&
+            (await mp4File.length()) > 0) {
           outPath = mp4Path;
-          note = 'Transparent encode failed — MP4 (with the scene\'s '
-              'background) the PIP layer has been placed in the Editor.';
+          note = 'Transparent encode is not available on this device '
+              '— added as an MP4 with the scene\'s background instead.';
         }
       }
       if (!mounted) return;
@@ -516,10 +558,25 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
     }
     final format = _effectiveExpFormat;
     final res = _effectiveExpRes;
+    // Never silently export something other than what the UI
+    // showed: say so up front when the pick falls back.
+    final String fallbackNote;
+    if (format != _expFormat && res != _expRes) {
+      fallbackNote = ' (${_expFormat.label} / ${_expRes.label} not '
+          'available — exporting ${format.label} / ${res.label})';
+    } else if (format != _expFormat) {
+      fallbackNote =
+          ' (${_expFormat.label} not available — exporting ${format.label})';
+    } else if (res != _expRes) {
+      fallbackNote =
+          ' (${_expRes.label} not available — exporting ${res.label})';
+    } else {
+      fallbackNote = '';
+    }
     setState(() {
       _expBusy = true;
       _expProgress = 0;
-      _status = 'Exporting…';
+      _status = 'Exporting…$fallbackNote';
     });
     try {
       final r = await MotionExportService.exportDesign(
@@ -1203,10 +1260,10 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
       ),
       _slider(
         'Rotation',
-        layer.rotation,
+        layer.rotation * 180 / math.pi,
         -180,
         180,
-        (v) => _updateLayer((l) => l.copyWith(rotation: v)),
+        (v) => _updateLayer((l) => l.copyWith(rotation: v * math.pi / 180)),
         format: (v) => '${v.round()}°',
       ),
       _sectionTitle('Timing'),
@@ -1251,7 +1308,7 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
       ),
       _styleChips(
         layer.exit,
-        _kStyleIds,
+        _kExitStyleIds,
         (id) => _updateLayer(
             (l) => l.copyWith(exit: id == 'none' ? null : id)),
       ),
@@ -1642,7 +1699,7 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
           height: 190,
           shape: 'rounded',
           fill: 0xFF2E7CF6,
-          entrance: 'scaleIn',
+          entrance: 'zoomIn',
         ),
       MotionLayerType.image => MotionLayer(
           id: id,
@@ -1654,7 +1711,7 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
           // Its own image key: the picker fills THIS layer only.
           imageKey: id,
           placeholderText: 'TJ',
-          entrance: 'scaleIn',
+          entrance: 'zoomIn',
         ),
       MotionLayerType.counter => MotionLayer(
           id: id,
@@ -1941,7 +1998,7 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
         'Duration',
         _scene.durationSec,
         2,
-        12,
+        10,
         (v) => sceneEdit((s) => s.copyWith(durationSec: v)),
         format: (v) => '${v.toStringAsFixed(1)}s',
       ),

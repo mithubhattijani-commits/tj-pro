@@ -377,6 +377,36 @@ img.Image reporterReplaceComposite(
 /// The isolate job: [photoBytes, modelPath, mode, colorArgb,
 /// bgBytesOrNull] → PNG bytes ('remove') or JPG bytes
 /// ('replace'), null on any failure. Pure Dart + FFI only.
+/// Max long edge (px) of the photo the reporter BG matte works on.
+/// CRASH FIX (audit 2026-11-29): the job used to process the picked
+/// photo at FULL camera resolution — a 12 MP photo means ~48 MB per
+/// RGBA buffer, and the chain held six to eight of them at once
+/// (decode + matte upscale + two full-res composites + PNG encode)
+/// plus the 109 MB BiRefNet model in native memory. On a typical
+/// phone Android's low-memory killer killed the process mid-run:
+/// the app just closed, with no exception, no dialog and nothing
+/// for CrashGuard to catch (a Dart-side guard cannot catch an OS
+/// kill). Capping the working photo at 2048 px bounds the job to
+/// ~100 MB transient — and the reporter is a small corner element
+/// of a 720/1080-wide frame, so 2048 px is far beyond anything
+/// the frame can show.
+const int kReporterBgMaxLongEdge = 2048;
+
+/// Downscales [photo] so its long edge is at most
+/// [kReporterBgMaxLongEdge], returning the photo unchanged when it
+/// already fits. Pure — unit-tested.
+img.Image reporterDownscaleForMatte(img.Image photo) {
+  final longEdge = photo.width > photo.height ? photo.width : photo.height;
+  if (longEdge <= kReporterBgMaxLongEdge) return photo;
+  final scale = kReporterBgMaxLongEdge / longEdge;
+  return img.copyResize(
+    photo,
+    width: (photo.width * scale).round(),
+    height: (photo.height * scale).round(),
+    interpolation: img.Interpolation.linear,
+  );
+}
+
 Uint8List? reporterBgIsolateJob(List<dynamic> args) {
   try {
     final photoBytes = args[0] as Uint8List;
@@ -384,17 +414,25 @@ Uint8List? reporterBgIsolateJob(List<dynamic> args) {
     final mode = args[2] as String;
     final colorArgb = args[3] as int;
     final bgBytes = args.length > 4 ? args[4] as Uint8List? : null;
-    final photo = img.decodeImage(photoBytes);
-    if (photo == null) return null;
+    final decoded = img.decodeImage(photoBytes);
+    if (decoded == null) return null;
+    // Work on the capped photo (see [kReporterBgMaxLongEdge]) —
+    // the full-res decode is dropped here so the GC can reclaim
+    // it before the matte runs.
+    final photo = reporterDownscaleForMatte(decoded);
     final matted = OnnxImageService.alphaMatteWithModelSync(
       model,
       isBiref: true,
       input: photo,
     );
     if (matted == null) return null;
-    final cutout = reporterCutoutFromMatte(photo, matted);
+    // [alphaMatteWithModelSync] already returns the CUTOUT (photo
+    // RGB + matte alpha, despilled) — the old code ran
+    // reporterCutoutFromMatte over it again, a second full-res
+    // composite (upscale + two RGBA conversions + byte copies)
+    // for a byte-identical result. Use the cutout directly.
     if (mode == 'remove') {
-      return img.encodePng(cutout);
+      return img.encodePng(matted);
     }
     img.Image? bg;
     if (bgBytes != null) {
@@ -402,7 +440,7 @@ Uint8List? reporterBgIsolateJob(List<dynamic> args) {
       if (bg == null) return null;
     }
     final out = reporterReplaceComposite(
-      cutout,
+      matted,
       colorArgb: colorArgb < 0 ? null : colorArgb,
       bg: bg,
     );

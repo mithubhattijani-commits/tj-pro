@@ -182,6 +182,9 @@ class ProVisionService {
     int width = 480,
     void Function(double progress)? onProgress,
     void Function(String step)? onStep,
+    // Export-speed: true when the composited output is re-encoded
+    // by a later export stage (mask/titles/PIP/template).
+    bool intermediate = false,
   }) async {
     if (sampleFps <= 0) {
       throw Exception('Sample rate must be above 0 (got $sampleFps).');
@@ -349,6 +352,7 @@ class ProVisionService {
       final composite = await FfmpegService.run(
         compositeCmd,
         expectedMs: durationMs,
+        intermediate: intermediate,
         onProgress: onProgress == null
             ? null
             : (p) => onProgress(0.85 + 0.15 * p),
@@ -1224,6 +1228,7 @@ Future<String> removeVideoBackground({
   int width = 480,
   void Function(double progress)? onProgress,
   void Function(String step)? onStep,
+  bool intermediate = false,
 }) =>
     ProVisionService.removeVideoBackground(
       input: input,
@@ -1235,6 +1240,7 @@ Future<String> removeVideoBackground({
       width: width,
       onProgress: onProgress,
       onStep: onStep,
+      intermediate: intermediate,
     );
 
 /// See [ProVisionService.trackObject].

@@ -56,6 +56,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'auth_service.dart';
+import 'pro_service.dart';
 import 'tts_processing.dart';
 
 /// Gemini voices available in News Maker. Aoede is the default.
@@ -116,7 +117,16 @@ class GeminiVoiceService {
   static const maxChunkChars = 2000;
 
   /// TTS cap: proxy requests per user per day (user decision 20 Nov 2026).
-  static const dailyCap = 5;
+  /// Free users get 5, Pro users 25 — the same limits the News Maker
+  /// voice panel displays (ProService.limitFor), so the display and
+  /// the enforcement can never disagree again (audit fix: the cap
+  /// was hard-coded to 5 for everyone, Pro included).
+  static const freeDailyCap = 5;
+  static const proDailyCap = 25;
+
+  /// The cap for the current user (5 free, 25 Pro).
+  static int get dailyCap =>
+      ProService.instance.limitFor(freeDailyCap, proDailyCap);
 
   /// Admin emails — exempt from the cap (no cap, no coins).
   static const adminEmails = <String>{

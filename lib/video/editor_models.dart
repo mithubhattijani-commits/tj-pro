@@ -113,10 +113,31 @@ class VideoClip {
   /// editable field carried over (the export's baked-source
   /// substitution uses this so no per-clip state is silently
   /// dropped).
-  VideoClip copyWithFile(File newFile) {
-    final c = VideoClip(newFile, duration, aspectRatio);
-    c.trimStart = trimStart;
-    c.trimEnd = trimEnd;
+  ///
+  /// [duration]/[aspectRatio] override the new clip's dimensions
+  /// (baked outputs usually cover only the trimmed range, so pass
+  /// the baked duration). With [resetTrims] the baked file IS the
+  /// trimmed range, so trims reset to full — and the old
+  /// stabilization pointers are dropped: the bake was of the old
+  /// source file, so it can never match the new one.
+  VideoClip copyWithFile(
+    File newFile, {
+    Duration? duration,
+    double? aspectRatio,
+    bool resetTrims = false,
+  }) {
+    final c = VideoClip(
+      newFile,
+      duration ?? this.duration,
+      aspectRatio ?? this.aspectRatio,
+    );
+    if (resetTrims) {
+      c.trimStart = 0;
+      c.trimEnd = -1;
+    } else {
+      c.trimStart = trimStart;
+      c.trimEnd = trimEnd;
+    }
     c.isPhoto = isPhoto;
     c.kenBurns = kenBurns;
     c.kbZoomIn = kbZoomIn;
@@ -125,10 +146,53 @@ class VideoClip {
     c.detachedAudioPath = detachedAudioPath;
     c.disabled = disabled;
     c.colorLabel = colorLabel;
-    c.stabBakedPath = stabBakedPath;
-    c.stabBakedFor = stabBakedFor;
-    c.stabBakedLevel = stabBakedLevel;
+    // The stabilization pointers are carried as-is — EXCEPT with
+    // [resetTrims], where the new file is a fresh encode of the
+    // trimmed range: the bake was of the OLD source file, so it
+    // can never match the new one (stabBakeMatches compares the
+    // source path) and carrying it would wrongly claim the new
+    // file is stabilized. (The unconditional drop broke
+    // build_v1170's "copyWithFile carries every field incl. the
+    // bake" — the export's bake substitution calls this WITHOUT
+    // resetTrims, with the bake file itself as the new file.)
+    if (resetTrims) {
+      c.stabBakedPath = null;
+      c.stabBakedFor = null;
+      c.stabBakedLevel = 0;
+    } else {
+      c.stabBakedPath = stabBakedPath;
+      c.stabBakedFor = stabBakedFor;
+      c.stabBakedLevel = stabBakedLevel;
+    }
     c.keyframes = copyClipKeyframes(keyframes);
+    return c;
+  }
+
+  /// Re-slices this clip's keyframe tracks to the clip-local range
+  /// [localStart, localEnd) (seconds inside the trimmed range),
+  /// rebasing surviving points to the new origin. Call after
+  /// changing a clip's trims so keyframes outside the surviving
+  /// range stop evaluating (clamped to the last value).
+  void sliceKeyframes(double localStart, double localEnd) {
+    keyframes = {
+      for (final MapEntry<KeyframeProperty, ClipKeyframeTrack> e
+          in keyframes.entries)
+        e.key: e.value.sliced(localStart, localEnd),
+    };
+  }
+
+  /// A full copy whose trim range becomes [newTrimStart, newTrimEnd)
+  /// (file seconds), with the keyframe tracks sliced to that range
+  /// and rebased to the new clip-local origin. Use for every
+  /// split/cut that produces a sub-clip — never a bare copy() with
+  /// hand-set trims, which used to carry the FULL un-sliced track.
+  VideoClip copyWithTrim(double newTrimStart, double newTrimEnd) {
+    final double localStart = newTrimStart - trimStart;
+    final double localEnd = newTrimEnd - trimStart;
+    final c = copy();
+    c.trimStart = newTrimStart;
+    c.trimEnd = newTrimEnd;
+    c.sliceKeyframes(localStart, localEnd);
     return c;
   }
 }

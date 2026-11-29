@@ -76,10 +76,9 @@ class SplitPanel extends StatelessWidget {
     host.pushHistory();
     final parts = <VideoClip>[];
     for (var i = 0; i < n; i++) {
-      final part = clip.copy();
-      part.trimStart = start + step * i;
-      part.trimEnd = start + step * (i + 1);
-      parts.add(part);
+      parts.add(
+        clip.copyWithTrim(start + step * i, start + step * (i + 1)),
+      );
     }
     host.update(() {
       host.clips.replaceRange(idx, idx + 1, parts);
