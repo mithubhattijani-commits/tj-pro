@@ -1,0 +1,75 @@
+name: Shorebird Patch (all 3 ABIs)
+
+# Manual patch workflow (Option A): one Dart fix -> 3 patches, one per ABI
+# release (1.32.0+1051 / +2051 / +4051). Run AFTER the fix is merged to
+# main — the patch is built from main's code. No manifest, website or
+# version change is needed: users get the fix on their next app restart.
+# Patches are Dart-only: native code, assets, new plugins or a Flutter
+# version change still need a full release (shorebird patch refuses those
+# unless forced — never force it).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Base version to patch (e.g. 1.32.0 — patches +1051/+2051/+4051)"
+        required: true
+        default: "1.32.0"
+      track:
+        description: "Shorebird track"
+        required: true
+        default: "stable"
+        type: choice
+        options:
+          - stable
+          - staging
+          - beta
+
+permissions:
+  contents: read
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache || true
+          df -h
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
+          flutter-version: 3.47.9
+      - name: Put Shorebird Flutter on PATH
+        run: |
+          # setup-shorebird puts only `shorebird` on PATH; the managed
+          # Flutter lives at `shorebird flutter path`.
+          FLUTTER_ROOT="$(shorebird flutter path --flutter-version 3.47.9)"
+          echo "$FLUTTER_ROOT/bin" >> "$GITHUB_PATH"
+      - name: Get dependencies
+        run: flutter pub get
+      - name: Decode signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: echo "$KEYSTORE_BASE64" | base64 -d > android/app/tjpro.keystore
+      # Sequential: concurrent flutter builds in one checkout clash on
+      # build/. The dart-defines MUST match the release's exactly.
+      # (shorebird patch has no --flutter-version flag: it reuses the
+      # Flutter version of the release it patches.)
+      - name: Patch all 3 ABI releases
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+          KEYSTORE_STORE_PASSWORD: ${{ secrets.KEYSTORE_STORE_PASSWORD }}
+          KEYSTORE_KEY_PASSWORD: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          GOOGLE_SERVER_CLIENT_ID: ${{ secrets.GOOGLE_SERVER_CLIENT_ID }}
+        run: |
+          shorebird patch android --release-version "${{ inputs.version }}+1051" --track "${{ inputs.track }}" --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
+          shorebird patch android --release-version "${{ inputs.version }}+2051" --track "${{ inputs.track }}" --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
+          shorebird patch android --release-version "${{ inputs.version }}+4051" --track "${{ inputs.track }}" --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
+          echo "OK: patched ${{ inputs.version }}+1051/+2051/+4051 on track '${{ inputs.track }}'"
