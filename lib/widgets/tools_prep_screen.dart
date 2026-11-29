@@ -5,10 +5,14 @@ import 'package:flutter/material.dart';
 import '../services/first_run_prep_service.dart';
 
 /// v1.17.0 (G5, Point #37d): the one-time "Preparing your
-/// tools" screen. Shown from Home on the first launch where
-/// [FirstRunPrepService.isComplete] is false: every AI model
-/// and asset downloads ONCE here, with progress, so no tool
-/// ever waits on a download mid-use.
+/// tools" screen. AUTO-DOWNLOAD (2026-11-29, staged for
+/// v1.31.0): Home now starts the preparation in the background
+/// with no screen — this screen is the DETAIL view, opened from
+/// the Home banner or from Engines, and it joins the run already
+/// in flight (single-flight [FirstRunPrepService.run] + the
+/// shared [FirstRunPrepService.backgroundProgress] notifier, so
+/// its progress is live from the first frame). It is also the
+/// retry surface when items fail.
 ///
 /// The user can leave with "Later" — the run keeps going in
 /// the background, and whatever is missing is simply prepared
@@ -61,7 +65,44 @@ class _ToolsPrepScreenState extends State<ToolsPrepScreen> {
   @override
   void initState() {
     super.initState();
+    // AUTO-DOWNLOAD (2026-11-29): the run may already be in
+    // flight in the background (started by Home with no screen).
+    // The single-flight run() joins it but does not wire its
+    // onProgress to a second caller — so this screen also listens
+    // to the shared notifier, and shows the live label +
+    // percentage of the run it joined.
+    FirstRunPrepService.backgroundProgress.addListener(
+      _onBackgroundProgress,
+    );
     unawaited(_start());
+  }
+
+  @override
+  void dispose() {
+    FirstRunPrepService.backgroundProgress.removeListener(
+      _onBackgroundProgress,
+    );
+    super.dispose();
+  }
+
+  void _onBackgroundProgress() {
+    final p = FirstRunPrepService.backgroundProgress.value;
+    if (p != null) _onProgress(p);
+  }
+
+  /// One place for every progress emission (the runner's
+  /// callback AND the background notifier): rebuild only when
+  /// what the user can see (the label, the rounded percentage)
+  /// actually changed.
+  void _onProgress(PrepProgress p) {
+    if (!mounted) return;
+    final last = _progress;
+    if (last != null &&
+        last.label == p.label &&
+        (last.overall * 100).round() == (p.overall * 100).round()) {
+      return;
+    }
+    setState(() => _progress = p);
   }
 
   Future<void> _start() async {
@@ -82,21 +123,7 @@ class _ToolsPrepScreenState extends State<ToolsPrepScreen> {
       final run = widget.runner ?? FirstRunPrepService.run;
       final failed = await run(
         kasheedaUrl: widget.kasheedaUrl,
-        onProgress: (p) {
-          if (!mounted) return;
-          // Coalesce: a retry re-checks a dozen ready items
-          // within a few frames; rebuild only when what the
-          // user can see (the label, the rounded percentage)
-          // actually changed.
-          final last = _progress;
-          if (last != null &&
-              last.label == p.label &&
-              (last.overall * 100).round() ==
-                  (p.overall * 100).round()) {
-            return;
-          }
-          setState(() => _progress = p);
-        },
+        onProgress: _onProgress,
       );
       if (!mounted) return;
       setState(() {

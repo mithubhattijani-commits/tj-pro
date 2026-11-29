@@ -74,6 +74,7 @@ import '../services/library_service.dart';
 import '../services/logo_key_service.dart';
 import '../services/logo_loop_service.dart';
 import '../services/logo_parts_service.dart';
+import '../services/offline_tts_service.dart';
 import '../services/permanent_logo_service.dart';
 import '../services/pricing_service.dart';
 import '../services/pro_service.dart';
@@ -245,6 +246,14 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// status line, and the BG Replace colour row's visibility.
   bool _reporterBusy = false;
   String _reporterStatus = '';
+  // CRASH FIX (2026-11-29): the last download percentage shown
+  // in [_reporterStatus] — the model download emits a progress
+  // callback per network chunk, and the old code called setState
+  // on EVERY one, rebuilding the whole maker (full template
+  // preview + video player) dozens of times a second while the
+  // 114 MB model downloaded. Only a changed whole percent
+  // rebuilds now (see [_setReporterProgress]).
+  int _reporterShownPct = -1;
   bool _reporterShowBgChoices = false;
 
   /// Point #43 (v1.28.0): reporter photo MANUAL chroma key
@@ -1321,6 +1330,18 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       sel = hit;
       setState(() => _selectedElement = hit);
     }
+    // CRASH FIX (2026-11-29): never start dragging the reporter
+    // while its background job is running — the BG Remove /
+    // Replace is downloading a 114 MB model and/or running the
+    // BiRefNet matte while the drag rebuilds the whole preview
+    // every frame; that overlap is what killed the app on
+    // 1.28.0 when the user moved the photo up/down mid-download.
+    // Other elements can still move; the reporter waits until
+    // the job finishes (its buttons are already disabled then).
+    if (_reporterBusy && sel == NewsElement.reporter) {
+      _panStart = null;
+      return;
+    }
     _panStart = pos;
     _panInitOverride = _elementOv(project, sel);
     _scaleBase = _panInitOverride?.scale;
@@ -1364,6 +1385,14 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     final start = _panStart;
     final init = _panInitOverride;
     if (start == null || init == null) return;
+    // CRASH FIX (2026-11-29): stop a reporter drag the moment a
+    // BG job starts under it (a second finger can tap BG Remove
+    // while the first is still dragging) — see _elementPanStart.
+    if (_reporterBusy && _selectedElement == NewsElement.reporter) {
+      _panStart = null;
+      _panInitOverride = null;
+      return;
+    }
     final dxPx = pos.dx - start.dx;
     final dyPx = pos.dy - start.dy;
     if (_panResizing) {
@@ -1729,6 +1758,79 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       setState(() {
         _voiceBusy = false;
         _voiceStatus = 'Could not create the voice: $e';
+      });
+    }
+  }
+
+  /// v1.31.0: offline English voiceover — the DEVICE system voice
+  /// ([OfflineTtsService], flutter_tts: no download, no coins, no
+  /// proxy calls). English only: an Urdu tehreer stays on the
+  /// Gemini path. Lands in the SAME project voiceover slot as
+  /// [_buildVoice], so karaoke sync + the video-editor handoff
+  /// both pick it up unchanged. The soft-pad music mix is a
+  /// Gemini-path feature and does not apply here.
+  Future<void> _buildOfflineVoice() async {
+    final project = _project;
+    if (project == null || _voiceBusy) return;
+    final text = _tehreerController.text.trim();
+    if (text.isEmpty) {
+      _showMessage('Write the script first.');
+      return;
+    }
+    if (GeminiVoiceService.detectLang(text) == 'ur') {
+      const msg = 'Offline device voice is English only — '
+          'for an Urdu script, use the Gemini voice (online).';
+      setState(() => _voiceStatus = msg);
+      _showMessage(msg);
+      return;
+    }
+    setState(() {
+      _voiceBusy = true;
+      _voiceStatus = 'Creating offline device voice…';
+    });
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      final dir = Directory(p.join(docs.path, 'voiceover'));
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final outPath = p.join(
+        dir.path,
+        'offline_${DateTime.now().millisecondsSinceEpoch}.wav',
+      );
+      final offline = OfflineTtsService();
+      try {
+        await offline.synthesizeToWav(
+          text: text,
+          outputWavPath: outPath,
+          speed: project.voiceSpeed,
+        );
+      } finally {
+        offline.dispose();
+      }
+      final bytes = await File(outPath).readAsBytes();
+      final duration = audioDurationSeconds(bytes, 'wav');
+      if (!mounted) return;
+      setState(() => _voiceBusy = false);
+      await _setProjectVoiceover(
+        outPath,
+        duration,
+        'Device Voice (English)',
+      );
+    } on StateError catch (e) {
+      if (!mounted) return;
+      const fix = ' Install an English voice in your phone settings, '
+          'or go online for a Gemini voice.';
+      final msg = '${e.message}$fix';
+      setState(() {
+        _voiceBusy = false;
+        _voiceStatus = msg;
+      });
+      _showMessage(msg);
+    } catch (e, s) {
+      CrashGuard.captureHandled(e, s, source: 'maker.voice');
+      if (!mounted) return;
+      setState(() {
+        _voiceBusy = false;
+        _voiceStatus = 'Could not create the offline voice: $e';
       });
     }
   }
@@ -9407,6 +9509,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                     child: Image.file(
                       File(photo),
                       fit: BoxFit.cover,
+                      // CRASH FIX (2026-11-29): this thumb is 64x72 —
+                      // never decode the whole photo for it.
+                      cacheWidth: 128,
+                      cacheHeight: 144,
                     ),
                   )
                 : const Icon(
@@ -9680,12 +9786,27 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     _scheduleSave();
   }
 
+  /// Coalesced reporter-model download progress: rebuilds only
+  /// when the shown whole percent actually changes (see
+  /// [_reporterShownPct]). The download's per-chunk callbacks
+  /// used to setState the whole maker on every chunk.
+  void _setReporterProgress(double v) {
+    if (!mounted || !_reporterBusy) return;
+    final pct = (v * 100).round();
+    if (pct == _reporterShownPct) return;
+    _reporterShownPct = pct;
+    setState(() {
+      _reporterStatus = 'Downloading the AI model — $pct%…';
+    });
+  }
+
   Future<void> _reporterBgRemove() async {
     final project = _project;
     final photo = project?.reporterPhotoPath;
     if (project == null || photo == null || _reporterBusy) return;
     setState(() {
       _reporterBusy = true;
+      _reporterShownPct = -1;
       _reporterStatus = 'Background is being removed…';
     });
     try {
@@ -9695,13 +9816,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       // runs off the UI thread — no more ANR freeze.
       final out = await reporterRemoveBackground(
         photo,
-        onProgress: (v) {
-          if (!mounted || !_reporterBusy) return;
-          setState(() {
-            _reporterStatus =
-                'Downloading the AI model — ${(v * 100).round()}%…';
-          });
-        },
+        onProgress: _setReporterProgress,
       );
       if (!mounted) return;
       setState(() {
@@ -9726,19 +9841,14 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     if (project == null || photo == null || _reporterBusy) return;
     setState(() {
       _reporterBusy = true;
+      _reporterShownPct = -1;
       _reporterStatus = 'Changing the background…';
     });
     try {
       final out = await reporterReplaceBackground(
         photo,
         colorArgb: argb,
-        onProgress: (v) {
-          if (!mounted || !_reporterBusy) return;
-          setState(() {
-            _reporterStatus =
-                'Downloading the AI model — ${(v * 100).round()}%…';
-          });
-        },
+        onProgress: _setReporterProgress,
       );
       if (!mounted) return;
       setState(() {
@@ -9766,19 +9876,14 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     if (picked.isEmpty || picked.first.path == null) return;
     setState(() {
       _reporterBusy = true;
+      _reporterShownPct = -1;
       _reporterStatus = 'Applying the background photo…';
     });
     try {
       final out = await reporterReplaceBackground(
         photo,
         bgImagePath: picked.first.path!,
-        onProgress: (v) {
-          if (!mounted || !_reporterBusy) return;
-          setState(() {
-            _reporterStatus =
-                'Downloading the AI model — ${(v * 100).round()}%…';
-          });
-        },
+        onProgress: _setReporterProgress,
       );
       if (!mounted) return;
       setState(() {
@@ -10499,6 +10604,25 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             ),
           ),
         ),
+      ),
+      const SizedBox(height: 8),
+      // v1.31.0: offline English voiceover — the phone's own
+      // system voice, no internet and no coins. English only;
+      // an Urdu script still needs the Gemini voice above.
+      SizedBox(
+        width: double.infinity,
+        child: OutlinedButton.icon(
+          key: const Key('voiceOfflineButton'),
+          onPressed: _voiceBusy ? null : _buildOfflineVoice,
+          icon: const Icon(Icons.phone_android, size: 19),
+          label: const Text('Device Voice (English) — offline'),
+        ),
+      ),
+      const SizedBox(height: 4),
+      const Text(
+        'Offline backup: your phone\'s own English voice. '
+        'Urdu scripts still need the Gemini voice.',
+        style: TextStyle(color: Colors.grey, fontSize: 12),
       ),
       const SizedBox(height: 14),
       const Text(

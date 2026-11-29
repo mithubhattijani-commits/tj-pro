@@ -71,6 +71,52 @@ void main() {
     });
   });
 
+  group('reporterPreparePhotoBytes (move-path gap fix, 2026-11-29)', () {
+    test('caps a 4000x3000 camera photo at 2048 long edge', () {
+      final bytes = img.encodeJpg(_solid(4000, 3000, 10, 20, 30));
+      final prepared = reporterPreparePhotoBytes(bytes, sourceExt: '.jpg');
+      expect(prepared, isNotNull);
+      final out = img.decodeImage(prepared!);
+      expect(out, isNotNull);
+      expect(out!.width, 2048);
+      expect(out.height, 1536);
+    });
+
+    test('leaves a small photo at its own size', () {
+      final bytes = img.encodeJpg(_solid(800, 600, 10, 20, 30));
+      final prepared = reporterPreparePhotoBytes(bytes, sourceExt: '.jpg');
+      final out = img.decodeImage(prepared!);
+      expect(out!.width, 800);
+      expect(out.height, 600);
+    });
+
+    test('a PNG source stays a PNG (transparency survives)', () {
+      final bytes = img.encodePng(_solid(400, 300, 10, 20, 30));
+      final prepared = reporterPreparePhotoBytes(bytes, sourceExt: '.png');
+      expect(prepared, isNotNull);
+      // PNG magic: 0x89 'P' 'N' 'G'.
+      expect(prepared!.sublist(0, 4), <int>[0x89, 0x50, 0x4E, 0x47]);
+    });
+
+    test('a JPG source stays a JPG', () {
+      final bytes = img.encodeJpg(_solid(400, 300, 10, 20, 30));
+      final prepared = reporterPreparePhotoBytes(bytes, sourceExt: '.jpg');
+      expect(prepared, isNotNull);
+      // JPEG magic: 0xFF 0xD8.
+      expect(prepared!.sublist(0, 2), <int>[0xFF, 0xD8]);
+    });
+
+    test('undecodable bytes return null (caller falls back to copy)', () {
+      expect(
+        reporterPreparePhotoBytes(
+          Uint8List.fromList(<int>[1, 2, 3, 4]),
+          sourceExt: '.jpg',
+        ),
+        isNull,
+      );
+    });
+  });
+
   group('packFile verifies the model before native code sees it', () {
     late Directory tmp;
 

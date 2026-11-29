@@ -125,7 +125,7 @@ class _TtsStudioScreenState extends State<TtsStudioScreen> {
     });
   }
 
-  Future<void> _generate({bool deviceVoice = false}) async {
+  Future<void> _generate({bool deviceVoice = false, bool offlineVoice = false}) async {
     if (_busy) return;
     final text = _textController.text.trim();
     if (text.isEmpty) {
@@ -135,32 +135,48 @@ class _TtsStudioScreenState extends State<TtsStudioScreen> {
     setState(() {
       _busy = true;
       _capOfferDevice = false;
-      _status = deviceVoice ? 'Creating with the device voice…' : 'Creating voice…';
+      _status = offlineVoice
+          ? 'Creating with the offline device voice…'
+          : deviceVoice
+              ? 'Creating with the device voice…'
+              : 'Creating voice…';
     });
     try {
-      final result = deviceVoice
-          ? await _service.generateWithDeviceVoice(
+      final result = offlineVoice
+          ? await _service.generateWithOfflineVoice(
               text,
               lang: _langMode == 'auto' ? null : _langMode,
               controls: _isEdge ? const TtsControls() : _controls,
               music: _music,
               format: _format,
             )
-          : await _service.generate(
-              text,
-              voice: _voice,
-              lang: _langMode == 'auto' ? null : _langMode,
-              controls: _isEdge ? const TtsControls() : _controls,
-              music: _music,
-              format: _format,
-            );
+          : deviceVoice
+              ? await _service.generateWithDeviceVoice(
+                  text,
+                  lang: _langMode == 'auto' ? null : _langMode,
+                  controls: _isEdge ? const TtsControls() : _controls,
+                  music: _music,
+                  format: _format,
+                )
+              : await _service.generate(
+                  text,
+                  voice: _voice,
+                  lang: _langMode == 'auto' ? null : _langMode,
+                  controls: _isEdge ? const TtsControls() : _controls,
+                  music: _music,
+                  format: _format,
+                );
       final remaining = await _service.remainingToday();
       if (result.filePath != null) {
         await _historyService.record(
           TtsHistoryEntry(
             id: 'tts_${DateTime.now().millisecondsSinceEpoch}',
             text: text,
-            voiceId: deviceVoice ? 'device' : _voice.id,
+            voiceId: offlineVoice
+                ? 'device-offline'
+                : deviceVoice
+                    ? 'device'
+                    : _voice.id,
             lang: _resolvedLang,
             ext: result.ext,
             filePath: result.filePath!,
@@ -199,6 +215,18 @@ class _TtsStudioScreenState extends State<TtsStudioScreen> {
         _capOfferDevice = true;
         _status =
             'The cap is full — $e Same text again = cached (0 requests).';
+      });
+    } on StateError catch (e) {
+      // v1.31.0: the offline device voice fails with a StateError
+      // (no English voice data on the phone, or an Urdu text) —
+      // say plainly what to do instead of a generic error.
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _status = offlineVoice
+            ? '${e.message} Install an English voice in your phone '
+                'settings, or go online for a Gemini voice.'
+            : 'Could not create the voice: $e';
       });
     } catch (e) {
       if (!mounted) return;
@@ -686,6 +714,20 @@ class _TtsStudioScreenState extends State<TtsStudioScreen> {
                   backgroundColor: const Color(0xFF7C3AED),
                   padding: const EdgeInsets.symmetric(vertical: 14),
                 ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            // v1.31.0: offline English voiceover — the phone's own
+            // system voice (flutter_tts), no internet, no cap, no
+            // coins. English only; Urdu still needs a Gemini voice.
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                key: const Key('ttsOfflineVoiceButton'),
+                onPressed:
+                    _busy ? null : () => _generate(offlineVoice: true),
+                icon: const Icon(Icons.phone_android, size: 18),
+                label: const Text('Device Voice (English) — offline'),
               ),
             ),
             const SizedBox(height: 8),

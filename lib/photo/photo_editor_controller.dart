@@ -66,6 +66,14 @@ abstract class PhotoEditorController {
   void clearMarkup();
   Future<void> addPipOverlay();
   void addSticker(String glyph);
+  // v1.31.0: AI Image tool — text-to-image (optionally cut out with
+  // BiRefNet so it lands as a sticker) + prompt-based photo edit.
+  // Both go through the coin-gated online runner in the screen.
+  Future<void> generateAiImage(String prompt, {bool cutoutSticker});
+  Future<void> editPhotoWithAiPrompt(String prompt);
+  // v1.31.0: the shared 57/day free AI-image quota, as one line
+  // for the AI Image panel (unknown until the first call).
+  String get aiImageQuotaText;
   void addTextLayer();
   String get adjSel;
   set adjSel(String value);
