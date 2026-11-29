@@ -393,6 +393,43 @@ void main() {
       expect(captured!.bevel, 10);
     });
 
+    testWidgets('undo/redo (v1.32.0): preset change undoes and redoes',
+        (tester) async {
+      LogoMakerSettings? captured;
+      await tester.pumpWidget(harness(onChanged: (s) => captured = s));
+      await tester.pump();
+
+      final undoKey = find.byKey(const Key('logoMakerUndoButton'));
+      final redoKey = find.byKey(const Key('logoMakerRedoButton'));
+      expect(undoKey, findsOneWidget);
+      expect(redoKey, findsOneWidget);
+      expect(
+        tester.widget<IconButton>(undoKey).onPressed,
+        isNull,
+        reason: 'nothing to undo at open',
+      );
+      expect(tester.widget<IconButton>(redoKey).onPressed, isNull);
+
+      await tester.tap(find.text('Style'));
+      await tester.pump();
+      final chip = find.text('Chrome Flip');
+      await tester.ensureVisible(chip);
+      await tester.pump();
+      await tester.tap(chip);
+      await tester.pump();
+      expect(captured!.presetId, 'chrome_flip');
+      expect(tester.widget<IconButton>(undoKey).onPressed, isNotNull);
+
+      await tester.tap(undoKey);
+      await tester.pump();
+      expect(captured!.presetId, 'gold_spin');
+      expect(tester.widget<IconButton>(redoKey).onPressed, isNotNull);
+
+      await tester.tap(redoKey);
+      await tester.pump();
+      expect(captured!.presetId, 'chrome_flip');
+    });
+
     testWidgets('tapping a material chip fires onSettingsChanged',
         (tester) async {
       LogoMakerSettings? captured;

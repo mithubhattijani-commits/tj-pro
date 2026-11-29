@@ -13,6 +13,30 @@ import 'motion_scene.dart';
 const int kMotionExportFps = 24;
 const int kMotionExportMaxFrames = 240;
 
+/// libvpx-vp9 speed flags (v1.32.0, motion Place-on-Video hang
+/// fix). The encoder defaults are deadline=good + cpu-used=0
+/// (slowest, best quality): 72 frames of 720p took ~18 s on a
+/// fast VM and minutes on a phone, with no progress shown, so
+/// "Place on Video" looked hung forever. realtime + cpu-used 4
+/// + row-mt 1 encodes the same frames ~3x faster (measured
+/// 18.5 s -> 6.5 s at 2M bitrate); flat motion graphics (text,
+/// shapes, gradients) lose nothing visible.
+const String kMotionVp9FastFlags = '-deadline realtime -cpu-used 4 -row-mt 1';
+
+/// The transparent-WebM encode for Place on Video (the motion
+/// editor's `_lagao` flow). Single-sourced so the command the
+/// UI runs is exactly the command the tests pin: same fast
+/// flags as the standalone export. Paths must already be quoted
+/// (see [FfmpegService.q]) — the builder does not quote.
+String motionPlaceOnVideoWebmCommand({
+  required String quotedFramesPattern,
+  required String quotedOutputPath,
+  int bitrate = 2000000,
+}) =>
+    '-y -framerate $kMotionExportFps -i $quotedFramesPattern '
+    '-c:v libvpx-vp9 -pix_fmt yuva420p -b:v $bitrate '
+    '$kMotionVp9FastFlags $quotedOutputPath';
+
 enum MotionExportFormat {
   mp4,
   webmAlpha,
@@ -212,7 +236,7 @@ String motionExportEncodeCommand({
       );
       return '-framerate $kMotionExportFps -i "$framesPattern" '
           '-c:v libvpx-vp9 -pix_fmt yuva420p -b:v $bitrate '
-          '-y "$outputPath"';
+          '$kMotionVp9FastFlags -y "$outputPath"';
     case MotionExportFormat.movAlpha:
       return '-framerate $kMotionExportFps -i "$framesPattern" '
           '-c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le '

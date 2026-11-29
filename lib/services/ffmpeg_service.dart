@@ -126,6 +126,14 @@ class FfmpegService {
     // [applyEncodePolicy]. Defaults to false (final encodes,
     // helpers, thumbnails).
     bool intermediate = false,
+    // Hard bound on the session (v1.32.0, motion Place-on-Video
+    // hang fix): when set and the FFmpegKit complete callback
+    // has not fired by then, the session is cancelled and this
+    // run throws [TimeoutException] instead of awaiting forever.
+    // The default (null) keeps the historical unbounded
+    // behaviour for existing callers; flows that must never spin
+    // endlessly pass a bound.
+    Duration? timeout,
   }) async {
     // Hotfix (audit C1/C6): apply the live encode policy
     // (PerformanceEngine-pushed thread cap + preset) to every
@@ -156,6 +164,30 @@ class FfmpegService {
     final int sessionId = session.getSessionId() ?? -1;
     final bool registered = sessionId >= 0;
     if (registered) _activeSessionIds.add(sessionId);
+    // The timeout timer is armed only once the session exists,
+    // so it can cancel exactly this session. If the callback
+    // fires first the timer is cancelled in the finally below;
+    // if the timer fires first it cancels the native session
+    // and fails the completer — the late callback is then
+    // ignored by the `!done.isCompleted` guard above.
+    Timer? timeoutTimer;
+    if (timeout != null) {
+      timeoutTimer = Timer(timeout, () {
+        if (done.isCompleted) return;
+        if (registered) {
+          _cancelledSessionIds.add(sessionId);
+          unawaited(FFmpegKit.cancel(sessionId));
+        } else {
+          unawaited(FFmpegKit.cancel());
+        }
+        done.completeError(
+          TimeoutException(
+            'FFmpeg timed out after ${timeout.inSeconds}s',
+            timeout,
+          ),
+        );
+      });
+    }
     try {
       final completed = await done.future;
       final rc = await completed.getReturnCode();
@@ -172,6 +204,7 @@ class FfmpegService {
             ReturnCode.isCancel(rc),
       );
     } finally {
+      timeoutTimer?.cancel();
       if (registered) {
         _activeSessionIds.remove(sessionId);
         _cancelledSessionIds.remove(sessionId);

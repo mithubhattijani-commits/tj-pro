@@ -20,10 +20,13 @@
 ///   slots (the parity graph's frames/still inputs, the logo
 ///   overlay pass's loop/still commands) — same place, same
 ///   size, same timing. No new graph code exists for this.
-/// * Absent or default settings return null at every step, the
-///   wiring blocks are skipped wholesale, and the historic logo
-///   resolution runs untouched (pinned byte-identical by the
-///   v1.20.0 parity tests).
+/// * Absent, corrupt, or default-but-never-explicitly-saved
+///   settings return null at every step, the wiring blocks
+///   are skipped wholesale, and the historic logo resolution
+///   runs untouched (pinned byte-identical by the v1.20.0
+///   parity tests). A payload saved with the maker's Save
+///   action (v1.32.0 `makerExplicit`) steers the export even
+///   when it equals the defaults.
 ///
 /// The maker's spin has NO direction setting — the section's
 /// preview turns one way only (its controller sweeps the angle
@@ -46,9 +49,12 @@ import 'logo_loop_service.dart';
 /// The maker settings that should steer an export, or null
 /// when the export must keep the historic logo engines: the
 /// preset carries no maker payload, the payload is corrupt, or
-/// it decodes to EXACTLY the maker's defaults (a user who
-/// opened the maker and saved without changing anything has
-/// not asked for a different export logo).
+/// it decodes to EXACTLY the maker's defaults AND was never
+/// explicitly saved (v1.32.0: a payload the user saved with
+/// the maker's Save action carries `makerExplicit: true` and
+/// steers the export even when it equals the defaults — a
+/// user who opened the maker and saved the default Gold Spin
+/// look has asked for that look in the export).
 LogoMakerSettings? logoMakerExportSettings(ChannelPreset preset) {
   final raw = preset.logoMakerSettingsJson.trim();
   if (raw.isEmpty) return null;
@@ -72,16 +78,18 @@ double logoMakerSpinPeriodSec(LogoMakerSettings settings) =>
 
 /// Frames in the export spin loop: one full revolution at the
 /// graph's 12 fps input rate, clamped to the cube loop's own
-/// 12–240 range (the same clamp `LogoLoopService` applies to
-/// its speed-derived counts). Speed 3 → 48 frames (4 s);
-/// speed 1 → 144 (12 s); speed 0.5 would need 288 and clamps
-/// to 240 (a 20 s loop — the exported spin then turns a
-/// little faster than the preview at the very slowest
-/// settings; the Guide says so).
+/// 12–240 range for the cube path — but the maker path allows
+/// up to 288 (v1.32.0): the slowest maker speed (0.5) needs
+/// 288 frames for a full 24 s revolution, and the frames are
+/// 512 px PNGs streamed to disk, so the extra 48 frames cost
+/// only temp disk, not memory. Speed 3 → 48 frames (4 s);
+/// speed 1 → 144 (12 s); speed 0.5 → 288 (24 s) — the
+/// exported spin now turns at exactly the preview's speed at
+/// every setting.
 int logoMakerExportFrameCount(LogoMakerSettings settings) =>
     (logoMakerSpinPeriodSec(settings) * kLogoLoopFps)
         .round()
-        .clamp(12, 240)
+        .clamp(12, 288)
         .toInt();
 
 /// The resolved maker logo for one export: exactly one of

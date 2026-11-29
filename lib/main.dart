@@ -41,6 +41,7 @@ import 'services/update_service.dart';
 import 'live/live_studio_screen.dart';
 import 'motion/motion_gallery_screen.dart';
 import 'news/news_maker_screen.dart';
+import 'widgets/about_dialog.dart';
 import 'widgets/banner_ad_widget.dart';
 import 'widgets/help_whatsapp_button.dart';
 import 'widgets/hero_aspect.dart';
@@ -945,7 +946,7 @@ class _HomeScreenState extends State<HomeScreen> {
           'can be booked with coins (1 hour 100, 2 hours '
           '200, 4 hours 300) — from the Advertise page; when the time '
           'ends, the owner\'s banner returns automatically\n'
-          '• Send a report: button in About — write the problem, '
+          '• Send a report: "Report" button on Home — write the problem, '
           'the report is delivered automatically; app errors are also '
           'reported automatically',
         ),
@@ -959,108 +960,15 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  /// About tap: the old About card's text, as a dialog (the
-  /// card itself was part of the de-grouped MORE list).
+  /// About tap: version + developer + Help only (user order
+  /// 2026-11-29, staged for v1.32.0). The old dialog rendered the
+  /// stored diagnostics here, so raw stack traces showed in About.
+  /// Diagnostics still exist for the bug-report flow
+  /// (FeedbackScreen, reached from the Report button on Home) —
+  /// they just never surface in About. See
+  /// lib/widgets/about_dialog.dart.
   void _showAbout() {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('About'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Jaani Studio by Nigraan TV — photo & video editor that works '
-                'fully offline on your phone. No account, no uploads.',
-              ),
-              const SizedBox(height: 16),
-              // Build 6 (v1.5.8): persistent diagnostics —
-              // read back from SharedPreferences so a phone-only
-              // failure can be inspected instead of guessed at.
-              // Build 7 (v1.5.9): the text now holds the LAST
-              // FIVE recorded errors (newest first), each with
-              // its boundary tag, the app version and the screen
-              // it fired on. Read-only; the Copy button puts it
-              // on the clipboard.
-              const Text(
-                'Diagnostics — last error',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 6),
-              // Build 10 (v1.8.0, point #7A): the Core Engine's
-              // device line — model, RAM and the measured tier
-              // (plus the pressure note while a step-down is
-              // active). Read at open time; the profiler runs at
-              // startup, so this is the launch measurement.
-              Text(
-                PerformanceEngine.instance.diagnosticsLine,
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-              const SizedBox(height: 10),
-              FutureBuilder<String?>(
-                future: CrashGuard.loadStoredDiagnostic(),
-                builder: (context, snap) {
-                  if (snap.connectionState != ConnectionState.done) {
-                    return const Text('Loading…');
-                  }
-                  final text = snap.data;
-                  if (text == null || text.isEmpty) {
-                    return const Text(
-                      'No error recorded yet.',
-                    );
-                  }
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SelectableText(
-                        text,
-                        style: const TextStyle(fontSize: 11),
-                      ),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton.icon(
-                          onPressed: () => Clipboard.setData(
-                            ClipboardData(text: text),
-                          ),
-                          icon: const Icon(Icons.copy, size: 14),
-                          label: const Text('Copy'),
-                        ),
-                      ),
-                    ],
-                  );
-                },
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          // Build 9 (v1.7.0, point #5): the "Report bhejo"
-          // feedback screen — the user may write a message or
-          // send it empty; the diagnostics above ride along
-          // automatically (see feedback_screen.dart).
-          TextButton.icon(
-            key: const Key('aboutReportButton'),
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              if (!mounted) return;
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const FeedbackScreen(),
-                ),
-              );
-            },
-            icon: const Icon(Icons.bug_report_outlined, size: 16),
-            label: const Text('Report bhejo'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
-    );
+    unawaited(JaaniAboutDialog.show(context));
   }
 
   @override
@@ -1389,7 +1297,23 @@ class _HomeScreenState extends State<HomeScreen> {
                                       _open(const EnginesScreen()),
                                 ),
                               ),
-                              const Expanded(child: SizedBox.shrink()),
+                              const SizedBox(width: 8),
+                              // v1.32.0 (user order 2026-11-29): the
+                              // bug-report entry lives HERE now, not
+                              // in About — About shows version,
+                              // developer and Help only. The
+                              // FeedbackScreen (with the stored
+                              // diagnostics attached) is unchanged.
+                              Expanded(
+                                child: _smallButton(
+                                  icon: Icons.bug_report_outlined,
+                                  tint: const Color(0xFFE53935),
+                                  title: 'Report',
+                                  subtitle: 'Report a problem',
+                                  onTap: () =>
+                                      _open(const FeedbackScreen()),
+                                ),
+                              ),
                               const Expanded(child: SizedBox.shrink()),
                               const Expanded(child: SizedBox.shrink()),
                             ],

@@ -611,15 +611,66 @@ class RemoteConfigService {
   /// change for anyone. When the read succeeds, a missing / disabled
   /// / imageless row clears the override (Supabase is authoritative
   /// when reachable); an enabled row with a non-empty image sets it.
+  ///
+  /// v1.32.0 (user report 2026-11-29): this read is OPTIONAL, so a
+  /// failure is now FULLY silent — it is NOT recorded as a
+  /// diagnostic. The old catch called CrashGuard.captureHandled,
+  /// which persisted every timeout (the banner query fired twice
+  /// per cold start and timed out after 8 s on a slow network) and
+  /// the About dialog then displayed those stack traces. A failed
+  /// optional read is expected offline behaviour, not an error
+  /// worth recording or auto-reporting.
+  ///
+  /// Single-flight: [init] and [_refresh] both trigger this read on
+  /// every cold start; concurrent calls now join one in-flight
+  /// query instead of firing (and timing out on) two.
+  ///
+  /// The read gets its own short budget ([adminBannerTimeout]):
+  /// a hung Supabase request must not stall the refresh chain
+  /// for 8 s, and a longer timeout alone would not fix anything —
+  /// the failure mode is a missing response, not a slow one.
+  static const Duration adminBannerTimeout = Duration(seconds: 5);
+
+  /// Test seam: when set, the banner read runs this instead of the
+  /// real Supabase query, so tests can prove the failure path is
+  /// silent without touching the network.
+  static Future<Map<String, dynamic>?> Function()?
+      adminBannerReaderForTest;
+
+  Future<void>? _bannerFetchInFlight;
+
   Future<void> _fetchAdminBannerOverride() async {
+    final Future<void>? inFlight = _bannerFetchInFlight;
+    if (inFlight != null) return inFlight;
+    final Future<void> run = _fetchAdminBannerOverrideOnce();
+    _bannerFetchInFlight = run;
     try {
-      if (!SupabaseService.isInitialized) return;
-      final Map<String, dynamic>? row = await SupabaseService.client
-          .from(adminBannerTable)
-          .select('image_url, link_url, enabled')
-          .eq('id', adminBannerRowId)
-          .maybeSingle()
-          .timeout(fetchTimeout);
+      await run;
+    } finally {
+      if (identical(_bannerFetchInFlight, run)) {
+        _bannerFetchInFlight = null;
+      }
+    }
+  }
+
+  Future<void> _fetchAdminBannerOverrideOnce() async {
+    try {
+      final Map<String, dynamic>? row;
+      final reader = adminBannerReaderForTest;
+      if (reader != null) {
+        // Test seam replaces the whole Supabase read, guard
+        // included, so tests can drive the failure path without
+        // a live Supabase session.
+        row = await reader().timeout(adminBannerTimeout);
+      } else {
+        if (!SupabaseService.isInitialized) return;
+        row = await SupabaseService.client
+            .from(adminBannerTable)
+            .select('image_url, link_url, enabled')
+            .eq('id', adminBannerRowId)
+            .maybeSingle()
+            .timeout(adminBannerTimeout);
+      }
       if (row == null) {
         applyAdminBannerOverride(
           enabled: false,
@@ -633,10 +684,12 @@ class RemoteConfigService {
         imageUrl: (row['image_url'] ?? '').toString(),
         linkUrl: (row['link_url'] ?? '').toString(),
       );
-    } catch (e, s) {
-      // Fail-soft: keep the remote-JSON/default banner exactly
-      // as-is. Build 7: recorded with its boundary tag.
-      CrashGuard.captureHandled(e, s, source: 'home.banner');
+    } catch (e) {
+      // Fully silent by design (see above): the banner is
+      // optional, and this read is expected to fail offline or
+      // on a slow network. No diagnostic is recorded and nothing
+      // surfaces in the UI.
+      debugPrint('[TJPro][home.banner] override unavailable (ignored): $e');
     }
   }
 

@@ -1,7 +1,7 @@
 name: tj_pro
 description: "Jaani Studio — free offline photo and video editor for Android."
 publish_to: 'none'
-version: 1.31.0+50
+version: 1.32.0+51
 
 environment:
   sdk: ^3.13.7
@@ -198,5 +198,6 @@ flutter:
   # downloaded by CI into assets/models/ and bundled, which is a big
   # part of the old size. It now downloads once on first captions use
   # (see lib/services/caption_service.dart) and is never an asset.
+
 
 

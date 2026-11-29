@@ -35,6 +35,7 @@
 /// rules the option lists are built from.
 library;
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -47,6 +48,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../news/channel_preset.dart';
 import '../services/feature_gate.dart';
 import '../services/ffmpeg_service.dart';
 import '../services/pro_service.dart';
@@ -66,6 +68,24 @@ const Color _kCyan = Color(0xFF00C6FF);
 const Color _kBlue = Color(0xFF2F7BFF);
 const Color _kPurple = Color(0xFF7B2FFF);
 const Color _kCard = Color(0xFF0C1428);
+
+/// Place-on-Video time bounds (v1.32.0 hang fix). Every stage
+/// is generously above its measured cost — 72 frames render in
+/// seconds, the fast VP9 encode in ~6 s on a VM and well under
+/// a minute on a phone — so a timeout here means something is
+/// genuinely stuck, and the spinner must end with a real error
+/// instead of spinning forever.
+const Duration _kLagaoOverallTimeout = Duration(minutes: 4);
+const Duration _kLagaoRenderTimeout = Duration(minutes: 2);
+const Duration _kLagaoWebmTimeout = Duration(seconds: 150);
+const Duration _kLagaoMp4Timeout = Duration(seconds: 120);
+
+/// Thrown inside [_MotionEditorScreenState._lagaoWork] when the
+/// user taps Cancel; caught in `_lagao`, which reports
+/// "Cancelled." instead of a generic failure.
+class _LagaoCancelled implements Exception {
+  const _LagaoCancelled();
+}
 
 /// Colour palette offered by every colour control.
 const List<int> _kPalette = [
@@ -166,6 +186,12 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
   double _t = 0;
   bool _playing = true;
   bool _lagaoBusy = false;
+
+  /// v1.32.0 (Place-on-Video hang fix): set by the Cancel button
+  /// while a Place on Video is running; [_lagaoWork] checks it
+  /// after every stage and bails instead of falling through to
+  /// the MP4 fallback.
+  bool _lagaoCancelled = false;
   String _status = '';
 
   /// v1.26.0 M5: scene-level undo/redo (CHECK #8 note §6) and
@@ -243,6 +269,9 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
       _name = t.name;
       _category = t.category;
       _baseId = t.id;
+      // v1.32.0: bind the channel logo into the template's
+      // logo layer (see [_bindChannelLogo]).
+      _bindChannelLogo();
     }
     _initialScene = _scene;
     _selId = _scene.layers.isEmpty ? '' : _scene.layers.first.id;
@@ -257,6 +286,70 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
     MotionAlphaProbe.load().then((_) {
       if (mounted) setState(() {});
     });
+  }
+
+  /// v1.32.0: binds the channel logo into a freshly opened
+  /// template's logo layer. Templates ship with a 'TJ'
+  /// placeholder badge for their logo layer; the channel logo
+  /// (News Studio's preset — the same file the Logo Maker
+  /// styles) is the honest content for it. Only the 'logo'
+  /// imageKey layer is filled, only when the user has not
+  /// already picked an image for it, and only for a fresh
+  /// template open (saved designs keep their own images).
+  /// No logo file on the channel → the badge shows the
+  /// channel's own initial instead of the hardcoded 'TJ'.
+  /// Never throws; a failure leaves the template exactly as
+  /// it was. The bound state also becomes the Reset baseline.
+  Future<void> _bindChannelLogo() async {
+    try {
+      final presets = await ChannelPresetStore.loadAll();
+      if (presets.isEmpty) return;
+      final selectedId = await ChannelPresetStore.loadSelectedId();
+      final preset = presets.firstWhere(
+        (p) => p.id == selectedId,
+        orElse: () => presets.first,
+      );
+      if (!mounted) return;
+      final bool hasLogoLayer = _scene.layers.any(
+        (l) => l.type == MotionLayerType.image && l.imageKey == 'logo',
+      );
+      if (!hasLogoLayer || _imagePaths.containsKey('logo')) return;
+      final String? logoFile = preset.logoMediaKind == 'video'
+          ? preset.logoVideoStillPath
+          : preset.logoPath;
+      if (logoFile != null && await File(logoFile).exists()) {
+        setState(() {
+          _imagePaths['logo'] = logoFile;
+        });
+        await _decodeImage('logo', logoFile);
+        return;
+      }
+      final String initial = preset.name.trim().isEmpty
+          ? 'N'
+          : preset.name.trim()[0].toUpperCase();
+      if (!mounted) return;
+      // Capture before reassigning: once _scene is replaced,
+      // _sceneChanged can no longer tell whether the user had
+      // edited anything before this bind ran.
+      final bool untouched = !_sceneChanged;
+      final MotionScene bound = _scene.copyWith(
+        layers: <MotionLayer>[
+          for (final l in _scene.layers)
+            if (l.imageKey == 'logo')
+              l.copyWith(placeholderText: initial)
+            else
+              l,
+        ],
+      );
+      setState(() {
+        _scene = bound;
+        // Only when the user has not edited anything yet does
+        // the bound state become the Reset baseline.
+        if (untouched) _initialScene = bound;
+      });
+    } catch (_) {
+      // The template stands as shipped.
+    }
   }
 
   void _onTick(Duration elapsed) {
@@ -417,6 +510,18 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
   /// reports which format was made. The result opens in the
   /// Video Editor as the PIP overlay (its initState applies
   /// [VideoEditorScreen.initialPipVideoPath]).
+  ///
+  /// v1.32.0 (Place-on-Video hang fix): the old flow awaited the
+  /// VP9 encode with libvpx defaults (deadline good, cpu-used 0
+  /// — the slowest setting), no progress, no timeout and no
+  /// cancel, so a 3 s design spun "Creating frames…" for minutes
+  /// on a phone and looked hung forever. Now: fast VP9 flags
+  /// (see [kMotionVp9FastFlags]), a stage status line, a hard
+  /// timeout per stage plus an overall bound, and a Cancel button
+  /// while busy. A stuck render always ends in success, a real
+  /// error, or "Cancelled." — never an endless spinner. The
+  /// navigation to the Video Editor happens OUTSIDE the timed
+  /// work, so sitting in the editor can never trip the timeout.
   Future<void> _lagao() async {
     if (FeatureGate.isKilled(KillableFeature.motion)) {
       setState(() => _status = 'Motion is off right now (kill switch).');
@@ -424,93 +529,19 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
     }
     setState(() {
       _lagaoBusy = true;
+      _lagaoCancelled = false;
       _status = 'Creating frames…';
     });
+    String? outPath;
     try {
-      final tmp = await getTemporaryDirectory();
-      final dir = Directory(p.join(
-        tmp.path,
-        'motion_lagao_${DateTime.now().millisecondsSinceEpoch}',
-      ));
-      await dir.create(recursive: true);
-      // The overlay must be TRANSPARENT: render the scene with its
-      // background removed (the M6 export's motionTransparentScene),
-      // or the PIP is a solid 1280x720 rectangle covering the video.
-      final frames = await renderMotionFrames(
-        motionTransparentScene(_scene),
-        fps: 24,
-        images: _images,
-      );
-      for (var i = 0; i < frames.length; i++) {
-        await File(p.join(
-                dir.path, 'f${i.toString().padLeft(4, '0')}.png'))
-            .writeAsBytes(frames[i]);
-      }
-      final pattern = p.join(dir.path, 'f%04d.png');
-      final webmPath = p.join(dir.path, 'motion.webm');
-      String? outPath;
-      var note = '';
-      // Only attempt the transparent WebM when the probe has not
-      // already proven it unsupported on this device.
-      final webmSupported = MotionAlphaProbe.webmAlpha != false;
-      var webmOk = false;
-      if (webmSupported) {
-        final webm = await FfmpegService.run(
-          '-y -framerate 24 -i ${FfmpegService.q(pattern)} '
-          '-c:v libvpx-vp9 -pix_fmt yuva420p -b:v 2M '
-          '${FfmpegService.q(webmPath)}',
-        );
-        final webmFile = File(webmPath);
-        webmOk = webm.ok &&
-            await webmFile.exists() &&
-            (await webmFile.length()) > 0;
-      }
-      if (webmOk) {
-        outPath = webmPath;
-        note = 'Transparent (WebM) overlay created — added to the '
-            'Video Editor as a PIP layer.';
-      } else {
-        // MP4 has no alpha channel: re-render the frames WITH the
-        // scene's background, or the fallback would be a black box.
-        final opaqueFrames = await renderMotionFrames(
-          _scene,
-          fps: 24,
-          images: _images,
-        );
-        for (var i = 0; i < opaqueFrames.length; i++) {
-          await File(p.join(
-                  dir.path, 'f${i.toString().padLeft(4, '0')}.png'))
-              .writeAsBytes(opaqueFrames[i]);
-        }
-        final mp4Path = p.join(dir.path, 'motion.mp4');
-        final mp4 = await FfmpegService.run(
-          '-y -framerate 24 -i ${FfmpegService.q(pattern)} '
-          '-c:v libx264 -pix_fmt yuv420p '
-          '${FfmpegService.q(mp4Path)}',
-        );
-        final mp4File = File(mp4Path);
-        if (mp4.ok &&
-            await mp4File.exists() &&
-            (await mp4File.length()) > 0) {
-          outPath = mp4Path;
-          note = 'Transparent encode is not available on this device '
-              '— added as an MP4 with the scene\'s background instead.';
-        }
-      }
-      if (!mounted) return;
-      if (outPath == null) {
+      outPath = await _lagaoWork().timeout(_kLagaoOverallTimeout);
+    } on _LagaoCancelled {
+      if (mounted) setState(() => _status = 'Cancelled.');
+    } on TimeoutException {
+      if (mounted) {
         setState(() => _status =
-            'Video could not be created — try again.');
-        return;
+            'Video creation took too long — try again.');
       }
-      setState(() => _status = note);
-      await Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) =>
-              VideoEditorScreen(initialPipVideoPath: outPath),
-        ),
-      );
     } catch (_) {
       if (mounted) {
         setState(() => _status =
@@ -519,6 +550,123 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
     } finally {
       if (mounted) setState(() => _lagaoBusy = false);
     }
+    if (outPath == null || !mounted) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => VideoEditorScreen(initialPipVideoPath: outPath),
+      ),
+    );
+  }
+
+  /// The Place-on-Video work: returns the created video path,
+  /// or null when nothing was created (failure status already
+  /// set). Throws [_LagaoCancelled] when the user cancels, and
+  /// [TimeoutException] when a stage exceeds its bound.
+  Future<String?> _lagaoWork() async {
+    // A previous (possibly abandoned) run must never compete
+    // with this one for CPU/RAM — same discipline as the export
+    // entry points (see FfmpegService.prepareForNewRun).
+    await FfmpegService.prepareForNewRun();
+    final tmp = await getTemporaryDirectory();
+    final dir = Directory(p.join(
+      tmp.path,
+      'motion_lagao_${DateTime.now().millisecondsSinceEpoch}',
+    ));
+    await dir.create(recursive: true);
+    // The overlay must be TRANSPARENT: render the scene with its
+    // background removed (the M6 export's motionTransparentScene),
+    // or the PIP is a solid 1280x720 rectangle covering the video.
+    if (mounted) setState(() => _status = 'Creating frames…');
+    final frames = await renderMotionFrames(
+      motionTransparentScene(_scene),
+      fps: 24,
+      images: _images,
+    ).timeout(_kLagaoRenderTimeout);
+    _throwIfLagaoCancelled();
+    for (var i = 0; i < frames.length; i++) {
+      await File(p.join(
+              dir.path, 'f${i.toString().padLeft(4, '0')}.png'))
+          .writeAsBytes(frames[i]);
+    }
+    final pattern = p.join(dir.path, 'f%04d.png');
+    final webmPath = p.join(dir.path, 'motion.webm');
+    // Only attempt the transparent WebM when the probe has not
+    // already proven it unsupported on this device.
+    final webmSupported = MotionAlphaProbe.webmAlpha != false;
+    var webmOk = false;
+    if (webmSupported) {
+      if (mounted) setState(() => _status = 'Encoding video…');
+      final webm = await FfmpegService.run(
+        motionPlaceOnVideoWebmCommand(
+          quotedFramesPattern: FfmpegService.q(pattern),
+          quotedOutputPath: FfmpegService.q(webmPath),
+        ),
+        timeout: _kLagaoWebmTimeout,
+      );
+      _throwIfLagaoCancelled();
+      final webmFile = File(webmPath);
+      webmOk = webm.ok &&
+          await webmFile.exists() &&
+          (await webmFile.length()) > 0;
+    }
+    if (webmOk) {
+      if (mounted) {
+        setState(() => _status = 'Transparent (WebM) overlay created '
+            '— added to the Video Editor as a PIP layer.');
+      }
+      return webmPath;
+    }
+    // MP4 has no alpha channel: re-render the frames WITH the
+    // scene's background, or the fallback would be a black box.
+    if (mounted) setState(() => _status = 'Encoding fallback video…');
+    final opaqueFrames = await renderMotionFrames(
+      _scene,
+      fps: 24,
+      images: _images,
+    ).timeout(_kLagaoRenderTimeout);
+    _throwIfLagaoCancelled();
+    for (var i = 0; i < opaqueFrames.length; i++) {
+      await File(p.join(
+              dir.path, 'f${i.toString().padLeft(4, '0')}.png'))
+          .writeAsBytes(opaqueFrames[i]);
+    }
+    final mp4Path = p.join(dir.path, 'motion.mp4');
+    final mp4 = await FfmpegService.run(
+      '-y -framerate 24 -i ${FfmpegService.q(pattern)} '
+      '-c:v libx264 -pix_fmt yuv420p '
+      '${FfmpegService.q(mp4Path)}',
+      timeout: _kLagaoMp4Timeout,
+    );
+    _throwIfLagaoCancelled();
+    final mp4File = File(mp4Path);
+    if (mp4.ok &&
+        await mp4File.exists() &&
+        (await mp4File.length()) > 0) {
+      if (mounted) {
+        setState(() => _status = 'Transparent encode is not available '
+            'on this device — added as an MP4 with the scene\'s '
+            'background instead.');
+      }
+      return mp4Path;
+    }
+    if (mounted) {
+      setState(() => _status = 'Video could not be created — try again.');
+    }
+    return null;
+  }
+
+  void _throwIfLagaoCancelled() {
+    if (_lagaoCancelled) throw const _LagaoCancelled();
+  }
+
+  /// Cancels an in-flight Place on Video: the running encode
+  /// (if any) is stopped at the FFmpeg level, and the flow bails
+  /// at the next checkpoint with "Cancelled." instead of falling
+  /// through to the MP4 fallback.
+  void _cancelLagao() {
+    _lagaoCancelled = true;
+    unawaited(FfmpegService.cancelCurrent());
   }
 
   // ── Standalone export (M6) ────────────────────────────────
@@ -1187,11 +1335,15 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
   }
 
   Widget _lagaoButton() {
+    // v1.32.0: while busy the button is the escape hatch —
+    // tapping it cancels the in-flight Place on Video instead
+    // of leaving the user staring at an endless spinner.
+    final busy = _lagaoBusy;
     return SizedBox(
       width: double.infinity,
       child: ElevatedButton.icon(
         key: const Key('motionEditorLagao'),
-        onPressed: _lagaoBusy ? null : _lagao,
+        onPressed: busy ? _cancelLagao : _lagao,
         style: ElevatedButton.styleFrom(
           backgroundColor: _kBlue,
           foregroundColor: Colors.white,
@@ -1200,7 +1352,7 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
             borderRadius: BorderRadius.circular(12),
           ),
         ),
-        icon: _lagaoBusy
+        icon: busy
             ? const SizedBox(
                 width: 16,
                 height: 16,
@@ -1208,9 +1360,9 @@ class _MotionEditorScreenState extends State<MotionEditorScreen>
                     strokeWidth: 2, color: Colors.white),
               )
             : const Icon(Icons.video_library_outlined, size: 19),
-        label: const Text(
-          'Place on Video',
-          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+        label: Text(
+          busy ? 'Cancel' : 'Place on Video',
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
         ),
       ),
     );

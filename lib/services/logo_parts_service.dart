@@ -187,16 +187,21 @@ class LogoPartsService {
   /// per speedSec — instead of whole revolutions. The
   /// pendulum's shape is the part's Narmi (Build 3): the
   /// sine (Narm) or the constant-rate triangle (Barabar).
+  ///
+  /// The part's fixed tilt ([LogoPart.angleOffsetDeg]) is
+  /// ADDED on top in every case — a still part can still be
+  /// tilted, and a spinning part spins around its tilt.
   static double partAngleAt(LogoPart part, double tSec) {
-    if (!part.rotate) return 0;
+    final offset = part.angleOffsetDeg * math.pi / 180;
+    if (!part.rotate) return offset;
     final phase = (tSec - part.delaySec) / part.speedSec;
     if (part.motionMode == kLogoPartMotionSwing) {
       final swing =
           part.swingDeg * math.pi / 180 * oscillation(part.easing, phase);
-      return part.direction == 'ccw' ? -swing : swing;
+      return offset + (part.direction == 'ccw' ? -swing : swing);
     }
     final angle = phase * 2 * math.pi;
-    return part.direction == 'ccw' ? -angle : angle;
+    return offset + (part.direction == 'ccw' ? -angle : angle);
   }
 
   /// The Pulse scale of [part] at loop time [tSec] (Build 2,
