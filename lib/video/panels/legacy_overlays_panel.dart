@@ -57,7 +57,7 @@ class LegacyOverlaysPanel extends StatelessWidget {
             const SizedBox(height: 4),
             iconChoiceRail(host, [
               for (final pos in PipPosition.values)
-                iconChoiceItem(host, 
+                iconChoiceItem(host,
                   icon: switch (pos) {
                     PipPosition.topLeft => Icons.north_west,
                     PipPosition.topRight => Icons.north_east,
@@ -65,10 +65,44 @@ class LegacyOverlaysPanel extends StatelessWidget {
                     PipPosition.bottomRight => Icons.south_east,
                   },
                   label: pos.name,
-                  selected: host.pipPosition == pos,
-                  onTap: () => host.update(() => host.pipPosition = pos),
+                  // v1.27.0 (Part 5A): while a free (dragged)
+                  // position is active no corner is selected;
+                  // tapping a corner takes over and clears it.
+                  selected: !host.pipFreePosActive &&
+                      host.pipPosition == pos,
+                  onTap: () => host.update(() {
+                    host.pipPosition = pos;
+                    host.pipFreeX = null;
+                    host.pipFreeY = null;
+                  }),
                 ),
             ]),
+            // v1.27.0 (Part 5A): the free-position state, in
+            // the open — where the inset was dropped, and the
+            // way back to corner presets.
+            if (host.pipFreePosActive)
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Free position — left ${(host.pipFreeX! * 100).round()}%, '
+                      'top ${(host.pipFreeY! * 100).round()}%. '
+                      'Drag the inset on the preview to move it; '
+                      'it stays where you drop it.',
+                      style: const TextStyle(
+                          color: Colors.grey, fontSize: 12),
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('pipFreePosReset'),
+                    onPressed: () => host.update(() {
+                      host.pipFreeX = null;
+                      host.pipFreeY = null;
+                    }),
+                    child: const Text('Use corner'),
+                  ),
+                ],
+              ),
             const SizedBox(height: 8),
             SectionTitle('PIP size'),
             Row(

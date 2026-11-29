@@ -655,8 +655,34 @@ void main() {
   });
 
   group('effectivePresetFor — project ticker/headline on the preset', () {
-    test('project ticker wins; empty ticker falls back to headline', () {
+    test('Final 3-Ribbon (Point #44b): the Urdu ticker drives '
+        'the middle (urdu) ribbon; the headline stays on top', () {
+      // Adapted in v1.28.0: this group used to expect the
+      // ticker on the TOP ribbon. That mapping was the #44b
+      // bug — in the final3 design the red middle band is the
+      // national scrolling ticker, so the pasted ticker belongs
+      // there; the yellow top band is the current story.
       final preset = ChannelPreset.nigraanTv();
+      final withTicker = NewsProject(
+        id: 'p1',
+        tickerText: 'current story',
+        headline: 'Headline',
+      );
+      final eff = effectivePresetFor(project: withTicker, preset: preset);
+      expect(eff.urduRibbon.text, 'current story');
+      expect(eff.topRibbon.text, 'Headline');
+      // Empty ticker: the urdu ribbon keeps the preset's own
+      // text and the top still carries the headline.
+      final noTicker = NewsProject(id: 'p2', headline: 'Headline');
+      final eff2 = effectivePresetFor(project: noTicker, preset: preset);
+      expect(eff2.topRibbon.text, 'Headline');
+      expect(eff2.urduRibbon.text, preset.urduRibbon.text);
+    });
+
+    test('classic2 keeps the historic mapping: ticker (or '
+        'headline) on the top ribbon strip', () {
+      final preset = ChannelPreset.nigraanTv()
+        ..finalVariant = kFinalVariantClassic2;
       final withTicker = NewsProject(
         id: 'p1',
         tickerText: 'current story',

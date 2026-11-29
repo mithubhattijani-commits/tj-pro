@@ -158,9 +158,14 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     _lowerTitleCtrl.dispose();
     _lowerSubtitleCtrl.dispose();
     _tickerTextCtrl.dispose();
-    // Never leave an orphan live stream behind when leaving the screen.
-    unawaited(_service.stopLive());
-    unawaited(_service.dispose());
+    // Never leave an orphan live stream behind when leaving the
+    // screen. Stop first, THEN dispose — chained, not concurrent:
+    // stopLive() writes the destination notifiers after awaits, and
+    // dispose() destroys those notifiers, so firing both at once
+    // crashed (crash report id 13). The service also guards every
+    // notifier write after dispose, so a stop already in flight from
+    // the Stop button is harmless either way.
+    unawaited(_service.stopLive().whenComplete(_service.dispose));
     super.dispose();
   }
 

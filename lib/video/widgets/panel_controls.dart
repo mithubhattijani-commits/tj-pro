@@ -375,7 +375,18 @@ class ProSlider extends StatelessWidget {
       children: [
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [Text(label), Text(value.toStringAsFixed(digits))],
+          children: [
+            // v1.27.0 drive-by root fix: a long label (e.g.
+            // 'Mask feather (soft edge)') + the value overflowed
+            // this row by 58px at wide font metrics — the label
+            // now flexes and ellipsizes; identical when it fits
+            // (same family as the timeline Mute-label fix).
+            Expanded(
+              child: Text(label, overflow: TextOverflow.ellipsis),
+            ),
+            const SizedBox(width: 8),
+            Text(value.toStringAsFixed(digits)),
+          ],
         ),
         Slider(
           value: value.clamp(min, max),

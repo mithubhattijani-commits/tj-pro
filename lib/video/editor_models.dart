@@ -11,6 +11,9 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:video_player/video_player.dart';
 
+import 'clip_keyframes.dart';
+import 'keyframe_track.dart';
+
 class VideoClip {
   VideoClip(this.file, this.duration, this.aspectRatio);
   final File file;
@@ -64,6 +67,18 @@ class VideoClip {
   String? stabBakedFor;
   int stabBakedLevel = 0;
 
+  // v1.28.0 (CapCut programme, CHECK 12): per-clip multi-point
+  // keyframes for the PIP overlay's pose — one
+  // [ClipKeyframeTrack] per animatable property, the map keyed
+  // BY property (the model's fromJson takes the property from
+  // the caller, so the map is the storage key). Times are
+  // clip-local: seconds inside the clip's trimmed range. An
+  // absent or empty track means "not keyframed" — the overlay
+  // then behaves exactly as before this build. Preview-only in
+  // v1.28.0: the export graph does not render these tracks yet
+  // (the Guide's ve.overlay entry says so plainly).
+  Map<KeyframeProperty, ClipKeyframeTrack> keyframes = {};
+
   /// True when a bake exists that matches [sourcePath] at
   /// [level] (file existence is the caller's check — it needs
   /// dart:io at the use site, this stays pure).
@@ -90,6 +105,7 @@ class VideoClip {
     c.stabBakedPath = stabBakedPath;
     c.stabBakedFor = stabBakedFor;
     c.stabBakedLevel = stabBakedLevel;
+    c.keyframes = copyClipKeyframes(keyframes);
     return c;
   }
 
@@ -112,6 +128,7 @@ class VideoClip {
     c.stabBakedPath = stabBakedPath;
     c.stabBakedFor = stabBakedFor;
     c.stabBakedLevel = stabBakedLevel;
+    c.keyframes = copyClipKeyframes(keyframes);
     return c;
   }
 }

@@ -753,6 +753,13 @@ void main() {
       expect(find.byKey(const Key('makerPanel-tehreer')), findsOneWidget);
       // Still no frame (Tehreer is not the Elements tool).
       expect(goldFrame(), findsNothing);
+      // Point #42 (v1.28.0): with a tool open the bottom slot
+      // is the sub-bar, not the tool line — close Tehreer via
+      // its ✓ to get the tool line back before opening
+      // Elements from it.
+      await tester.tap(find.byKey(const Key('makerSubBarDone')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
       // Open the Elements tool → the frame appears for editing.
       final dock = find.byKey(const Key('makerTool-elements'));
       for (var i = 0; i < 12 && dock.evaluate().isEmpty; i++) {

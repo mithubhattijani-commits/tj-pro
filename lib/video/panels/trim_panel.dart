@@ -238,6 +238,69 @@ class TrimPanel extends StatelessWidget {
           ],
         ),
       ],
+      // ── v1.27.0: Slide / Insert / Paste (timeline_edit_ops,
+      // CHECK #9) — the same inner-control shape as the Trim
+      // modes above: an explainer line + precise nudge/action
+      // buttons driving the pure planners through the host.
+      SectionTitle('Slide / insert / paste'),
+      const Text(
+        'Slide: the selected clip moves along the timeline — '
+        'its own length stays the same, its neighbours absorb '
+        'the move, and the total length never changes.',
+        style: TextStyle(color: Colors.grey, fontSize: 12),
+      ),
+      Row(
+        children: [
+          TextButton.icon(
+            key: const Key('slideNudgeBack'),
+            onPressed: clip == null || clip.isPhoto
+                ? null
+                : () => host.slideSelectedBy(-0.1),
+            icon: const Icon(Icons.arrow_back, size: 18),
+            label: const Text('0.1s'),
+          ),
+          TextButton.icon(
+            key: const Key('slideNudgeNext'),
+            onPressed: clip == null || clip.isPhoto
+                ? null
+                : () => host.slideSelectedBy(0.1),
+            icon: const Icon(Icons.arrow_forward, size: 18),
+            label: const Text('0.1s'),
+          ),
+        ],
+      ),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          TextButton.icon(
+            key: const Key('clipCopyButton'),
+            onPressed: clip == null ? null : host.copySelectedClip,
+            icon: const Icon(Icons.content_copy, size: 18),
+            label: const Text('Copy'),
+          ),
+          TextButton.icon(
+            key: const Key('clipPasteButton'),
+            onPressed:
+                host.hasClipboardClip ? host.pasteAtPlayhead : null,
+            icon: const Icon(Icons.content_paste, size: 18),
+            label: const Text('Paste at playhead'),
+          ),
+          TextButton.icon(
+            key: const Key('clipInsertButton'),
+            onPressed: host.busy ? null : host.insertClipAtPlayhead,
+            icon: const Icon(Icons.video_library_outlined, size: 18),
+            label: const Text('Insert clip…'),
+          ),
+        ],
+      ),
+      const Text(
+        'Paste and Insert place the clip at the playhead — if '
+        'the playhead sits inside a clip, that clip splits '
+        'there. Markers, beats and captions are timed in '
+        'seconds and do NOT move when clips shift.',
+        style: TextStyle(color: Colors.grey, fontSize: 12),
+      ),
       // ── v1.14.0 T3 (A5): range In/Out on the ruler.
       SectionTitle('Range (In / Out)'),
       Text(

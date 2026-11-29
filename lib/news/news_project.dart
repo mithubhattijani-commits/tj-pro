@@ -179,6 +179,9 @@ class NewsProject {
     this.tickerLabel = 'BREAKING NEWS',
     this.reporterPhotoPath,
     this.reporterName = '',
+    this.reporterKeySourcePath,
+    this.reporterKeyColor,
+    this.reporterKeyTolerance = 0.30,
     this.headlineFontId = 'jameel_kasheeda',
     this.tickerFontId = 'jameel_kasheeda',
     this.reporterFontId = 'jameel_kasheeda',
@@ -422,6 +425,19 @@ class NewsProject {
   /// the [NewsElement.reporter] override.
   String? reporterPhotoPath;
 
+  /// Point #43 (v1.28.0): the reporter photo's MANUAL chroma
+  /// key state, mirroring the logo's discipline — keying works
+  /// on a COPY: [reporterKeySourcePath] is the un-keyed photo
+  /// the key is computed from (set at pick time), and
+  /// [reporterPhotoPath] points at the keyed copy while a key
+  /// is active ([reporterKeyColor] != null). Preview + export
+  /// both read [reporterPhotoPath], so they can never disagree.
+  /// Null source (projects from before this field) = key from
+  /// the current photo path.
+  String? reporterKeySourcePath;
+  int? reporterKeyColor;
+  double reporterKeyTolerance;
+
   /// v1.5.1 (fix #50): the reporter's name, rendered as the name
   /// plate under the reporter photo (e.g. 'Reporter: Rai Ghulam
   /// Jillani Bhatti'). Empty = photo without a plate.
@@ -663,6 +679,9 @@ class NewsProject {
     String? reporterPhotoPath,
     bool clearReporterPhoto = false,
     String? reporterName,
+    String? reporterKeySourcePath,
+    int? reporterKeyColor,
+    double? reporterKeyTolerance,
     String? headlineFontId,
     String? tickerFontId,
     String? reporterFontId,
@@ -733,6 +752,11 @@ class NewsProject {
       reporterPhotoPath:
           clearReporterPhoto ? null : (reporterPhotoPath ?? this.reporterPhotoPath),
       reporterName: reporterName ?? this.reporterName,
+      reporterKeySourcePath:
+          reporterKeySourcePath ?? this.reporterKeySourcePath,
+      reporterKeyColor: reporterKeyColor ?? this.reporterKeyColor,
+      reporterKeyTolerance:
+          reporterKeyTolerance ?? this.reporterKeyTolerance,
       headlineFontId: headlineFontId ?? this.headlineFontId,
       tickerFontId: tickerFontId ?? this.tickerFontId,
       reporterFontId: reporterFontId ?? this.reporterFontId,
@@ -802,6 +826,9 @@ class NewsProject {
         'tickerLabel': tickerLabel,
         'reporterPhotoPath': reporterPhotoPath,
         'reporterName': reporterName,
+        'reporterKeySourcePath': reporterKeySourcePath,
+        'reporterKeyColor': reporterKeyColor,
+        'reporterKeyTolerance': reporterKeyTolerance,
         'headlineFontId': headlineFontId,
         'tickerFontId': tickerFontId,
         'reporterFontId': reporterFontId,
@@ -937,6 +964,10 @@ class NewsProject {
       tickerLabel: (json['tickerLabel'] as String?) ?? 'BREAKING NEWS',
       reporterPhotoPath: json['reporterPhotoPath'] as String?,
       reporterName: (json['reporterName'] as String?) ?? '',
+      reporterKeySourcePath: json['reporterKeySourcePath'] as String?,
+      reporterKeyColor: json['reporterKeyColor'] as int?,
+      reporterKeyTolerance:
+          (json['reporterKeyTolerance'] as num?)?.toDouble() ?? 0.30,
       headlineFontId:
           (json['headlineFontId'] as String?) ?? 'jameel_kasheeda',
       tickerFontId: (json['tickerFontId'] as String?) ?? 'jameel_kasheeda',

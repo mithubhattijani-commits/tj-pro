@@ -41,6 +41,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
@@ -211,6 +212,21 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// line (null = the summary card shows).
   String? _activeTool;
 
+  /// Point #42 (v1.28.0): the open tool's drill sections,
+  /// registered by [_panelShell] while the lower zone builds
+  /// and read by the bottom sub-bar built immediately after it
+  /// in the same [_buildBody] pass (a Column's children are
+  /// constructed in list order, so the registration always
+  /// lands before the bar reads it). While a tool is open the
+  /// sub-bar REPLACES the main tool line in the same bottom
+  /// slot: the tool's own sub-options, one tap away, and the
+  /// panel above shows ONLY the selected section — no long
+  /// everything-scroll. [_nsSectionSel] resets whenever the
+  /// open tool changes.
+  List<(String, String, IconData)> _nsBarSections = const [];
+  String? _nsBarTool;
+  int _nsSectionSel = 0;
+
   /// v1.13.0 (G4): safe-area guides over the big preview — the
   /// Video Editor's [StageGridPainter] (thirds + action/title
   /// safe rects), toggled from the preview's corner, default OFF
@@ -230,6 +246,12 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   bool _reporterBusy = false;
   String _reporterStatus = '';
   bool _reporterShowBgChoices = false;
+
+  /// Point #43 (v1.28.0): reporter photo MANUAL chroma key
+  /// state (the eyedropper arm + the source's pixel size for
+  /// the contain-fit tap math), mirroring the logo's.
+  bool _reporterKeyPickArmed = false;
+  Size? _reporterKeySourceSize;
 
   GeminiVoice _voice = GeminiVoice.aoede;
 
@@ -263,6 +285,21 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// keying in flight + its honest status line for the Logo
   /// panel.
   bool _logoVideoBusy = false;
+  // v1.27.0 (Part 5B): still-image logo chroma key state.
+  bool _logoImageKeyBusy = false;
+  bool _logoKeyPickArmed = false;
+  String _logoImageKeyNote = '';
+  Size? _logoKeySourceSize;
+
+  /// Point #43 (v1.28.0): logo-VIDEO manual re-key state —
+  /// the eyedropper arm, the on-demand RAW still it samples
+  /// (the stored still is the keyed one once a key exists, so
+  /// picking samples a fresh un-keyed frame), its pixel size,
+  /// and the section's own note line.
+  bool _logoVideoKeyPickArmed = false;
+  String _logoVideoKeyNote = '';
+  String? _logoVideoKeyStillPath;
+  Size? _logoVideoKeyStillSize;
 
   /// Build 13 (point #16): the "Asal timings" (Whisper word
   /// alignment) run state for the Captions panel.
@@ -1862,16 +1899,27 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     }
   }
 
-  /// Preview preset: a clone of the working preset whose top ribbon
-  /// carries the ticker text (or the headline when the ticker field
-  /// is empty — the preview never invents a ticker, it shows the
-  /// story's own first line).
+  /// Preview preset: a clone of the working preset whose bands
+  /// carry the project's own texts — the headline on the top
+  /// ribbon and (Point #44b, Final 3-Ribbon) the Urdu ticker on
+  /// the middle (urdu) ribbon, the national scrolling ticker;
+  /// in the classic design the ticker rides the top ribbon's
+  /// strip instead. The preview never invents a ticker, it
+  /// shows the story's own first line.
   ChannelPreset _previewPreset() {
     final preset = ChannelPreset.fromJson(_preset!.toJson());
     final ticker = _tickerController.text.trim();
-    preset.topRibbon.text = ticker.isEmpty
-        ? extractHeadline(_tehreerController.text)
-        : ticker;
+    if (preset.finalIs3Ribbon) {
+      preset.topRibbon.text =
+          extractHeadline(_tehreerController.text);
+      if (ticker.isNotEmpty) {
+        preset.urduRibbon.text = ticker;
+      }
+    } else {
+      preset.topRibbon.text = ticker.isEmpty
+          ? extractHeadline(_tehreerController.text)
+          : ticker;
+    }
     // v1.5.2 (fix #65): the English ticker box drives the bottom
     // ribbon — the same rule effectivePresetFor applies at
     // export, so preview and export agree.
@@ -2121,7 +2169,27 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// to the tool line) and the panel's content in an Expanded
   /// SingleChildScrollView. Panel content can NEVER overflow
   /// this host — it scrolls. Every Maker panel mounts here.
+  ///
+  /// Point #42 (v1.28.0): the child list is split into drill
+  /// sections at [_NsSection] markers. The section labels are
+  /// registered into [_nsBarSections] for the bottom sub-bar
+  /// (which replaces the main tool line while a tool is open),
+  /// and ONLY the selected section's children render here — a
+  /// panel is never one long everything-scroll again. A panel
+  /// with no markers keeps a single section named by its title.
   Widget _panelShell(String title, List<Widget> children) {
+    final sections = _splitNsSections(title, children);
+    _nsBarSections = [
+      for (final s in sections) (s.$1, s.$2, s.$3),
+    ];
+    if (_nsBarTool != _activeTool) {
+      _nsBarTool = _activeTool;
+      _nsSectionSel = 0;
+    }
+    final sel = sections.isEmpty
+        ? 0
+        : _nsSectionSel.clamp(0, sections.length - 1);
+    final body = sections.isEmpty ? children : sections[sel].$4;
     // Material (not a coloured Container) paints the panel
     // background: panels contain SwitchListTiles, and a ListTile
     // under a ColoredBox loses its background/ink (framework
@@ -2186,12 +2254,199 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             child: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: children,
+                children: body,
               ),
             ),
           ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// Point #42: split a panel's child list at [_NsSection]
+  /// markers into (id, label, icon, body) sections. Children
+  /// before the first marker form an implicit first section
+  /// named by the panel [title]; a list with no markers at all
+  /// is that single section.
+  List<(String, String, IconData, List<Widget>)> _splitNsSections(
+    String title,
+    List<Widget> children,
+  ) {
+    final sections = <(String, String, IconData, List<Widget>)>[];
+    var id = _activeTool ?? 'main';
+    var label = title;
+    var icon = Icons.tune;
+    var body = <Widget>[];
+    void flush() {
+      sections.add((id, label, icon, body));
+      body = <Widget>[];
+    }
+
+    for (final child in children) {
+      if (child is _NsSection) {
+        // The implicit first section only exists once something
+        // precedes the first marker (or no marker ever comes).
+        if (body.isNotEmpty || sections.isNotEmpty) flush();
+        id = child.id;
+        label = child.label;
+        icon = child.icon;
+      } else {
+        body.add(child);
+      }
+    }
+    if (body.isNotEmpty || sections.isEmpty) flush();
+    // A section whose children are all conditional and absent
+    // in the current state (e.g. Logo → Background before any
+    // logo is picked) drops out entirely — the sub-bar never
+    // offers an empty page.
+    final kept = [
+      for (final s in sections)
+        if (s.$4.isNotEmpty) s,
+    ];
+    return kept.isEmpty ? sections : kept;
+  }
+
+  /// Point #42: the bottom SUB-BAR that replaces the main tool
+  /// line while a tool is open — same 76 px slot, same item
+  /// geometry as [_toolLine]: ✗ (back to the tool line), the
+  /// open tool's own section items in order, and the gold ✓
+  /// (done — also back to the tool line). Tapping a section
+  /// item swaps ONLY the panel's visible section above.
+  Widget _nsSubBar() {
+    final tool = _activeTool!;
+    final items = _nsBarTool == tool
+        ? _nsBarSections
+        : <(String, String, IconData)>[
+            (
+              tool,
+              _toolDefs
+                  .firstWhere(
+                    (d) => d.$1 == tool,
+                    orElse: () => (tool, Icons.tune, tool),
+                  )
+                  .$3,
+              Icons.tune,
+            ),
+          ];
+    final sel = _nsSectionSel.clamp(0, items.length - 1);
+    return SizedBox(
+      key: const Key('makerSubBar'),
+      height: 76,
+      child: Row(
+        children: [
+          InkWell(
+            key: const Key('makerSubBarClose'),
+            onTap: () => setState(() => _activeTool = null),
+            child: const SizedBox(
+              width: 48,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.close, size: 22, color: Colors.white70),
+                  SizedBox(height: 3),
+                  Text(
+                    'Back',
+                    style: TextStyle(fontSize: 11, color: Colors.white70),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Container(
+            width: 1,
+            margin: const EdgeInsets.symmetric(vertical: 16),
+            color: const Color(0x14FFFFFF),
+          ),
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              itemCount: items.length,
+              separatorBuilder: (_, _) => Container(
+                width: 1,
+                margin: const EdgeInsets.symmetric(vertical: 16),
+                color: const Color(0x14FFFFFF),
+              ),
+              itemBuilder: (ctx, i) {
+                final (id, label, icon) = items[i];
+                final active = i == sel;
+                final color =
+                    active ? TjProTheme.motionCyan : Colors.white70;
+                return InkWell(
+                  key: Key('makerSubBarItem-$id'),
+                  onTap: () => setState(() => _nsSectionSel = i),
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    width: 64,
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    decoration: BoxDecoration(
+                      color: active
+                          ? TjProTheme.motionPanelRaised
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border(
+                        bottom: BorderSide(
+                          color: active
+                              ? TjProTheme.motionCyan
+                              : Colors.transparent,
+                          width: 2,
+                        ),
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(icon, size: 24, color: color),
+                        const SizedBox(height: 3),
+                        Text(
+                          label,
+                          maxLines: 1,
+                          style: TextStyle(fontSize: 11, color: color),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          Container(
+            width: 1,
+            margin: const EdgeInsets.symmetric(vertical: 16),
+            color: const Color(0x14FFFFFF),
+          ),
+          InkWell(
+            key: const Key('makerSubBarDone'),
+            onTap: () => setState(() => _activeTool = null),
+            child: SizedBox(
+              width: 48,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Container(
+                    width: 28,
+                    height: 28,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFF5C542),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.check,
+                      size: 17,
+                      color: Colors.black,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  const Text(
+                    'Done',
+                    style: TextStyle(fontSize: 11, color: Colors.white70),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -4281,7 +4536,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         //     that tool's panel shows. It comes back only when
         //     the user closes the tool (the panel's ✓, or
         //     tapping the tool again) — never automatically.
-        // The tool dock stays at the very bottom in all states.
+        // Point #42 (v1.28.0): the bottom slot itself swaps —
+        // with no tool open it is the main tool line; with a
+        // tool open the tool line HIDES COMPLETELY and the
+        // tool's own sub-bar ([_nsSubBar]: its section items +
+        // ✗/✓ back to the tool line) takes the same slot.
         SizedBox(
           key: const Key('makerLowerZone'),
           height: _lowerZoneHeight,
@@ -4319,7 +4578,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             color: TjProTheme.motionPanel,
             border: Border(top: BorderSide(color: Color(0x14FFFFFF))),
           ),
-          child: _toolLine(),
+          child: _activeTool == null ? _toolLine() : _nsSubBar(),
         ),
       ],
     );
@@ -4346,6 +4605,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// Library (the rail's Library card).
   Widget _templatePanel(ChannelPreset preset, NewsProject project) {
     return _panelShell('Template', [
+      const _NsSection(
+        'designs',
+        'Designs',
+        Icons.dashboard_customize_outlined,
+      ),
       templateDesignRail(
         currentKind: project.templateKind,
         currentIsFinal3: preset.finalIs3Ribbon,
@@ -4374,6 +4638,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ),
       ],
       const SizedBox(height: 16),
+      const _NsSection('studio', 'Studio', Icons.tune),
       _studioPresetSection(preset),
       const SizedBox(height: 16),
       _studioFontSection(),
@@ -4832,6 +5097,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// preview, an overlay blends in the export).
   Widget _mediaPanel(NewsProject project) {
     return _panelShell('Media', [
+      const _NsSection('clips', 'Clips', Icons.video_library_outlined),
       // Build 12 (point #14d): ONE unified media picker — the
       // old three separate add buttons (gallery video / files /
       // photo) are one "Add media" entry that opens the
@@ -4855,6 +5121,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         },
       ),
       _clipEditSection(project),
+      const _NsSection('effect', 'Effect', Icons.auto_fix_high),
       const SizedBox(height: 16),
       const Text(
         'Effect (Library)',
@@ -5200,6 +5467,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     final langLabel =
         GeminiVoiceService.detectLang(tehreer) == 'ur' ? 'Urdu' : 'English';
     return _panelShell('Tehreer', [
+      const _NsSection('write', 'Write', Icons.edit_note),
       Align(
         alignment: Alignment.centerRight,
         child: Text(
@@ -5223,6 +5491,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         // whole Maker no longer rebuilds on every keystroke.
         onChanged: (_) => _textFieldChanged(),
       ),
+      const _NsSection('style', 'Style', Icons.style),
       const SizedBox(height: 14),
       const Text(
         'Headline font',
@@ -5267,6 +5536,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// does not do.)
   Widget _tickerPanel(NewsProject project) {
     return _panelShell('Ticker', [
+      const _NsSection('text', 'Text', Icons.short_text),
       const Text(
         'Urdu ticker',
         style: TextStyle(fontWeight: FontWeight.bold),
@@ -5349,6 +5619,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         },
       ),
       const SizedBox(height: 14),
+      const _NsSection('style', 'Style', Icons.style),
       const Text(
         'Ticker direction',
         style: TextStyle(fontWeight: FontWeight.bold),
@@ -5424,9 +5695,12 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       // controls, in this same linear panel — project-level
       // SPEED (new: it did not exist before), LOOP on/off, the
       // text SIZE + POSITION (the ticker element's override —
-      // the same one the parity export consumes), and the
-      // bottom band's COLOUR (the preset's english ribbon; the
-      // Ribbons panel remains the full ribbon editor).
+      // the same one the parity export consumes). (Point #44a,
+      // v1.28.0: the bottom band's COLOUR swatches that also
+      // lived here were the ONE true duplicate — they wrote the
+      // same preset.englishRibbon.color as the Ribbons panel's
+      // Bottom ribbon editor, which remains their single home.)
+      const _NsSection('motion', 'Motion', Icons.speed),
       const SizedBox(height: 14),
       const Text(
         'Ticker speed',
@@ -5486,44 +5760,6 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           _elementOv(project, NewsElement.tickerText).copyWith(dy: v),
         ),
       ),
-      const Text(
-        'Ticker band colour (the bottom strip)',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
-      const SizedBox(height: 6),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final c in _ribbonSwatches)
-            InkWell(
-              key: Key('tickerBandSwatch-$c'),
-              onTap: () {
-                final preset = _preset;
-                if (preset == null) return;
-                _updatePreset(() => preset.englishRibbon.color = c);
-              },
-              borderRadius: BorderRadius.circular(20),
-              child: Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(
-                  color: Color(c),
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: _preset?.englishRibbon.color == c
-                        ? Colors.white
-                        : Colors.white24,
-                    width: _preset?.englishRibbon.color == c ? 3 : 1,
-                  ),
-                ),
-                child: _preset?.englishRibbon.color == c
-                    ? const Icon(Icons.check, size: 15, color: Colors.white)
-                    : null,
-              ),
-            ),
-        ],
-      ),
     ]);
   }
 
@@ -5545,6 +5781,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             (NewsElement.bottomRibbon, 'English ribbon'),
           ];
     return _panelShell('Ribbons', [
+      const _NsSection('designs', 'Designs', Icons.view_agenda_outlined),
       // v1.5.2 (fix #62a): the designs as visual cards in a line,
       // inline — the old sheet-opening button duplicated this
       // rail and is gone. Design picks go through the coherence
@@ -5558,6 +5795,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         onPick: (pick) => unawaited(_applyRibbonDesignPick(pick)),
       ),
       const SizedBox(height: 12),
+      const _NsSection('heights', 'Heights', Icons.height),
       const Text(
         'Ribbon height',
         style: TextStyle(fontWeight: FontWeight.bold),
@@ -5582,6 +5820,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       // ticker texts stay in the Ticker panel — project values,
       // a different thing, each in its single home.
       const SizedBox(height: 16),
+      const _NsSection('bands', 'Bands', Icons.edit_note),
       _studioSectionTitle('Channel ribbons (preset)'),
       const SizedBox(height: 4),
       const Text(
@@ -5790,6 +6029,194 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     );
   }
 
+  /// v1.27.0 (Part 5B): the IMAGE logo's chroma-key section —
+  /// auto remove, manual colour pick (eyedropper on the logo
+  /// itself) + tolerance, and undo. Works on a keyed COPY;
+  /// the original file is never touched.
+  Widget _logoImageKeySection(ChannelPreset preset) {
+    final keyed = preset.logoImageKeyColor != null &&
+        preset.logoImageSourcePath != null;
+    final sourcePath = preset.logoImageSourcePath ?? preset.logoPath;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Divider(height: 18),
+        const Text(
+          'Background (chroma key)',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          _logoImageKeyBusy
+              ? 'Working…'
+              : _logoImageKeyNote.isNotEmpty
+                  ? _logoImageKeyNote
+                  : 'Remove the logo picture\'s background — '
+                      'automatically, or pick the colour yourself. '
+                      'Works best on a solid background.',
+          key: const Key('logoKeyNote'),
+          style: const TextStyle(color: Colors.grey, fontSize: 12),
+        ),
+        if (keyed) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Container(
+                width: 18,
+                height: 18,
+                decoration: BoxDecoration(
+                  color: Color(preset.logoImageKeyColor!),
+                  border: Border.all(color: Colors.white24),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'Keyed colour ${LogoKeyService.displayHex(preset.logoImageKeyColor!)}',
+                style: const TextStyle(fontSize: 12.5),
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            const Text('Tolerance'),
+            Expanded(
+              child: Slider(
+                key: const Key('logoKeyToleranceSlider'),
+                value: preset.logoImageKeyTolerance.clamp(0.05, 0.60),
+                min: 0.05,
+                max: 0.60,
+                divisions: 22,
+                label:
+                    '${(preset.logoImageKeyTolerance * 100).round()}%',
+                onChanged: _logoImageKeyBusy
+                    ? null
+                    : (v) => _updatePreset(
+                          () => preset.logoImageKeyTolerance = v,
+                        ),
+                onChangeEnd: _logoImageKeyBusy
+                    ? null
+                    : (v) {
+                        // Re-key live with the same colour at
+                        // the new tolerance (only when a key
+                        // colour exists — otherwise the slider
+                        // just arms the next Auto/Pick).
+                        final c = preset.logoImageKeyColor;
+                        if (c != null) _applyLogoImageKey(c, v);
+                      },
+              ),
+            ),
+            Text('${(preset.logoImageKeyTolerance * 100).round()}%'),
+          ],
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            OutlinedButton.icon(
+              key: const Key('logoKeyAutoButton'),
+              onPressed: _logoImageKeyBusy ? null : _autoKeyLogoImage,
+              icon: const Icon(Icons.auto_fix_high, size: 17),
+              label: const Text('Auto remove background'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('logoKeyPickButton'),
+              onPressed: _logoImageKeyBusy
+                  ? null
+                  : () async {
+                      if (_logoKeyPickArmed) {
+                        setState(() => _logoKeyPickArmed = false);
+                        return;
+                      }
+                      if (sourcePath == null) return;
+                      final decoded = await LogoKeyService.decodeImageFile(
+                        File(sourcePath),
+                      );
+                      if (!mounted) return;
+                      setState(() {
+                        _logoKeySourceSize = decoded == null
+                            ? null
+                            : Size(
+                                decoded.width.toDouble(),
+                                decoded.height.toDouble(),
+                              );
+                        _logoKeyPickArmed = decoded != null;
+                        if (decoded == null) {
+                          _logoImageKeyNote =
+                              'This image could not be read for picking.';
+                        }
+                      });
+                    },
+              icon: const Icon(Icons.colorize, size: 17),
+              label: Text(
+                _logoKeyPickArmed ? 'Tap the logo below…' : 'Pick key colour',
+              ),
+            ),
+            if (keyed)
+              OutlinedButton.icon(
+                key: const Key('logoKeyRemoveButton'),
+                onPressed: _logoImageKeyBusy ? null : _clearLogoImageKey,
+                icon: const Icon(Icons.undo, size: 17),
+                label: const Text('Remove key'),
+              ),
+          ],
+        ),
+        if (_logoKeyPickArmed && sourcePath != null) ...[
+          const SizedBox(height: 8),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final boxW = constraints.maxWidth;
+              const boxH = 180.0;
+              return GestureDetector(
+                key: const Key('logoKeyDropper'),
+                onTapDown: (details) async {
+                  final img = _logoKeySourceSize;
+                  if (img == null || img.width <= 0 || img.height <= 0) {
+                    return;
+                  }
+                  // Contain-fit math: the drawn rect of the
+                  // image inside this box.
+                  final scale = math.min(boxW / img.width, boxH / img.height);
+                  final dw = img.width * scale;
+                  final dh = img.height * scale;
+                  final ox = (boxW - dw) / 2;
+                  final oy = (boxH - dh) / 2;
+                  final fx = (details.localPosition.dx - ox) / dw;
+                  final fy = (details.localPosition.dy - oy) / dh;
+                  if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+                  final argb = await LogoKeyService.sampleImagePixel(
+                    File(sourcePath),
+                    fx,
+                    fy,
+                  );
+                  if (!mounted || argb == null) return;
+                  setState(() => _logoKeyPickArmed = false);
+                  await _applyLogoImageKey(
+                    argb,
+                    preset.logoImageKeyTolerance,
+                  );
+                },
+                child: Container(
+                  width: boxW,
+                  height: boxH,
+                  decoration: BoxDecoration(
+                    color: TjProTheme.motionPanel,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFFFC800)),
+                  ),
+                  child: Image.file(File(sourcePath), fit: BoxFit.contain),
+                ),
+              );
+            },
+          ),
+        ],
+        const SizedBox(height: 6),
+      ],
+    );
+  }
+
   /// Logo panel (#47; v1.5.2 fix #68a): the REPLACE action is
   /// the FIRST thing in the panel — logo thumbnail + the
   /// pick/replace button at the very top, impossible to miss —
@@ -5834,6 +6261,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               'to wohi cube banegi.';
     }
     return _panelShell('Logo', [
+      const _NsSection('logo', 'Logo', Icons.image_outlined),
       // v1.19.0 (Logo Maker integration, G1): the full-screen
       // Logo Maker — presets/material/depth styling plus text
       // and shape logo sources, on THIS panel's logo. The cube
@@ -6009,6 +6437,19 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ],
       ),
       const SizedBox(height: 6),
+      const _NsSection(
+        'background',
+        'Background',
+        Icons.image_not_supported_outlined,
+      ),
+      // v1.27.0 (Part 5B): chroma key for IMAGE logos — auto
+      // + manual, at the pick point. Video logos key
+      // automatically at pick time (Build 12, above); Point
+      // #43 (v1.28.0): they ALSO get a manual re-key section
+      // (pick the key colour off the still, re-key the video).
+      if (!isVideo && hasLogo) _logoImageKeySection(preset),
+      if (isVideo && hasVideo) _logoVideoKeySection(preset),
+      const _NsSection('cube', 'Cube', Icons.view_in_ar_outlined),
       SwitchListTile(
         key: const Key('logoRotateSwitch'),
         title: const Text('Logo rotate (full 3D rotation)'),
@@ -6151,8 +6592,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           logoOv.copyWith(scale: v),
         ),
       ),
+      const _NsSection('parts', 'Parts', Icons.call_split),
       const Divider(height: 26),
       ..._logoPartsSection(preset),
+      const _NsSection('saved', 'Saved', Icons.bookmark_outline),
       const Divider(height: 26),
       ..._permanentLogoSection(preset),
     ]);
@@ -8296,13 +8739,418 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       preset.logoPath = dest;
       // Build 12: an image pick IS the cube source.
       preset.logoMediaKind = 'image';
+      // v1.27.0 (Part 5B): a fresh image starts unkeyed; the
+      // auto-key below keys it when its background is solid.
+      preset.logoImageSourcePath = null;
+      preset.logoImageKeyColor = null;
+      preset.logoImageKeyTolerance = 0.30;
+      _logoImageKeyNote = '';
       await persistPresetChange(preset);
       if (!mounted) return;
       setState(() {});
       _showMessage('Logo placed — see it in the preview.');
+      // Auto remove background: detect a solid border colour
+      // and key it out (the video logo has done this since
+      // Build 12; still images get it now too).
+      await _autoKeyLogoImage();
     } catch (e) {
       _showMessage('Logo was not placed: $e');
     }
+  }
+
+  /// v1.27.0 (Part 5B): auto-detect + auto-key the current
+  /// IMAGE logo's background. Honest on failure: no solid
+  /// background → the logo stays as-is and the panel note
+  /// says so (manual picking remains available).
+  Future<void> _autoKeyLogoImage() async {
+    final preset = _preset;
+    if (preset == null || preset.logoMediaKind != 'image') return;
+    final sourcePath = preset.logoImageSourcePath ?? preset.logoPath;
+    if (sourcePath == null) return;
+    setState(() {
+      _logoImageKeyBusy = true;
+      _logoImageKeyNote = 'Checking the background…';
+    });
+    final detection =
+        await LogoKeyService.detectImageBackground(File(sourcePath));
+    if (!mounted) return;
+    if (detection == null) {
+      setState(() {
+        _logoImageKeyBusy = false;
+        _logoImageKeyNote =
+            'No solid background found — pick the colour manually '
+            'below if you want it removed.';
+      });
+      return;
+    }
+    await _applyLogoImageKey(
+      detection.argb,
+      preset.logoImageKeyTolerance,
+    );
+  }
+
+  /// v1.27.0 (Part 5B): key the image logo's [argb] background
+  /// out at [tolerance] and point the preset's logoPath at the
+  /// KEYED PNG copy — the preview cube and every export read
+  /// logoPath, so both show the keyed logo (parity). The
+  /// original file is never modified; it stays in
+  /// logoImageSourcePath as the re-key source.
+  Future<void> _applyLogoImageKey(int argb, double tolerance) async {
+    final preset = _preset;
+    if (preset == null) return;
+    final sourcePath = preset.logoImageSourcePath ?? preset.logoPath;
+    if (sourcePath == null) return;
+    setState(() => _logoImageKeyBusy = true);
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      final dir = Directory(p.join(docs.path, 'news_logos'));
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final out = File(
+        p.join(
+          dir.path,
+          'logo_keyed_${DateTime.now().millisecondsSinceEpoch}.png',
+        ),
+      );
+      final ok = await LogoKeyService.keyImageFile(
+        source: File(sourcePath),
+        keyArgb: argb,
+        tolerance: tolerance,
+        out: out,
+      );
+      if (!mounted) return;
+      if (ok) {
+        preset.logoImageSourcePath = sourcePath;
+        preset.logoImageKeyColor = argb;
+        preset.logoImageKeyTolerance = tolerance;
+        preset.logoPath = out.path;
+        await persistPresetChange(preset);
+        setState(() {
+          _logoImageKeyBusy = false;
+          _logoImageKeyNote =
+              'Background removed — colour '
+              '${LogoKeyService.displayHex(argb)} keyed out. '
+              'The preview and the export both use the keyed logo.';
+        });
+      } else {
+        setState(() {
+          _logoImageKeyBusy = false;
+          _logoImageKeyNote =
+              'The background could not be removed from this image.';
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _logoImageKeyBusy = false;
+        _logoImageKeyNote =
+            'The background could not be removed from this image.';
+      });
+    }
+  }
+
+  /// v1.27.0 (Part 5B): undo the image keying — logoPath goes
+  /// back to the untouched original.
+  Future<void> _clearLogoImageKey() async {
+    final preset = _preset;
+    if (preset == null) return;
+    if (preset.logoImageSourcePath != null) {
+      preset.logoPath = preset.logoImageSourcePath;
+    }
+    preset.logoImageSourcePath = null;
+    preset.logoImageKeyColor = null;
+    _logoKeyPickArmed = false;
+    _logoImageKeyNote = 'Background key removed — the original logo is back.';
+    await persistPresetChange(preset);
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  /// Point #43 (v1.28.0): the VIDEO logo's chroma-key section.
+  /// Build 12 keyed the video automatically at pick time; the
+  /// MANUAL path was missing — this section adds it: pick the
+  /// key colour off a raw frame of the video and re-key, re-run
+  /// the auto detection, or remove the key. Re-keying runs the
+  /// same [LogoKeyService] calls the pick flow uses; the source
+  /// video file is never modified.
+  Widget _logoVideoKeySection(ChannelPreset preset) {
+    final keyed = preset.logoVideoKeyColor != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Divider(height: 18),
+        const Text(
+          'Background (chroma key)',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          _logoVideoBusy
+              ? 'Working…'
+              : _logoVideoKeyNote.isNotEmpty
+                  ? _logoVideoKeyNote
+                  : 'The video\'s background was keyed '
+                      'automatically when it was picked. To key a '
+                      'different colour, pick it off a frame '
+                      'yourself.',
+          key: const Key('logoVideoKeyNote'),
+          style: const TextStyle(color: Colors.grey, fontSize: 12),
+        ),
+        if (keyed) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Container(
+                width: 18,
+                height: 18,
+                decoration: BoxDecoration(
+                  color: Color(preset.logoVideoKeyColor!),
+                  border: Border.all(color: Colors.white24),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'Keyed colour ${LogoKeyService.displayHex(preset.logoVideoKeyColor!)}',
+                style: const TextStyle(fontSize: 12.5),
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            OutlinedButton.icon(
+              key: const Key('logoVideoKeyAutoButton'),
+              onPressed: _logoVideoBusy ? null : () => _rekeyLogoVideo(null),
+              icon: const Icon(Icons.auto_fix_high, size: 17),
+              label: const Text('Auto remove background'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('logoVideoKeyPickButton'),
+              onPressed: _logoVideoBusy ? null : _armLogoVideoKeyPick,
+              icon: const Icon(Icons.colorize, size: 17),
+              label: Text(
+                _logoVideoKeyPickArmed
+                    ? 'Tap the frame below…'
+                    : 'Pick key colour',
+              ),
+            ),
+            if (keyed)
+              OutlinedButton.icon(
+                key: const Key('logoVideoKeyRemoveButton'),
+                onPressed: _logoVideoBusy ? null : _clearLogoVideoKey,
+                icon: const Icon(Icons.undo, size: 17),
+                label: const Text('Remove key'),
+              ),
+          ],
+        ),
+        if (_logoVideoKeyPickArmed && _logoVideoKeyStillPath != null) ...[
+          const SizedBox(height: 8),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final boxW = constraints.maxWidth;
+              const boxH = 180.0;
+              return GestureDetector(
+                key: const Key('logoVideoKeyDropper'),
+                onTapDown: (details) async {
+                  final img = _logoVideoKeyStillSize;
+                  final still = _logoVideoKeyStillPath;
+                  if (img == null || still == null) return;
+                  if (img.width <= 0 || img.height <= 0) return;
+                  final scale = math.min(boxW / img.width, boxH / img.height);
+                  final dw = img.width * scale;
+                  final dh = img.height * scale;
+                  final ox = (boxW - dw) / 2;
+                  final oy = (boxH - dh) / 2;
+                  final fx = (details.localPosition.dx - ox) / dw;
+                  final fy = (details.localPosition.dy - oy) / dh;
+                  if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+                  final argb = await LogoKeyService.sampleImagePixel(
+                    File(still),
+                    fx,
+                    fy,
+                  );
+                  if (!mounted || argb == null) return;
+                  setState(() => _logoVideoKeyPickArmed = false);
+                  await _rekeyLogoVideo(argb);
+                },
+                child: Container(
+                  width: boxW,
+                  height: boxH,
+                  decoration: BoxDecoration(
+                    color: TjProTheme.motionPanel,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFFFC800)),
+                  ),
+                  child: Image.file(
+                    File(_logoVideoKeyStillPath!),
+                    fit: BoxFit.contain,
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// Point #43: arm the video eyedropper — extract a RAW frame
+  /// first (the stored still is the KEYED one once a key
+  /// exists, so it cannot be sampled for a new colour).
+  Future<void> _armLogoVideoKeyPick() async {
+    final preset = _preset;
+    final videoPath = preset?.logoVideoPath;
+    if (preset == null || videoPath == null || _logoVideoBusy) return;
+    if (_logoVideoKeyPickArmed) {
+      setState(() => _logoVideoKeyPickArmed = false);
+      return;
+    }
+    setState(() => _logoVideoBusy = true);
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      final dir = Directory(p.join(docs.path, 'news_logos'));
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final workDir = Directory(
+        p.join(
+          dir.path,
+          'keywork_pick_${DateTime.now().millisecondsSinceEpoch}',
+        ),
+      );
+      final still = await LogoKeyService.extractStill(
+        video: File(videoPath),
+        workDir: workDir,
+      );
+      if (!mounted) return;
+      if (still == null) {
+        setState(() {
+          _logoVideoBusy = false;
+          _logoVideoKeyNote =
+              'A frame could not be read from this video for picking.';
+        });
+        return;
+      }
+      final decoded = await LogoKeyService.decodeImageFile(still);
+      if (!mounted) return;
+      setState(() {
+        _logoVideoBusy = false;
+        _logoVideoKeyStillPath = still.path;
+        _logoVideoKeyStillSize = decoded == null
+            ? null
+            : Size(decoded.width.toDouble(), decoded.height.toDouble());
+        _logoVideoKeyPickArmed = decoded != null;
+        if (decoded == null) {
+          _logoVideoKeyNote =
+              'A frame could not be read from this video for picking.';
+        }
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _logoVideoBusy = false;
+          _logoVideoKeyNote =
+              'A frame could not be read from this video for picking.';
+        });
+      }
+    }
+  }
+
+  /// Point #43: (re-)key the logo video with [manualArgb], or
+  /// with a fresh auto detection when it is null. Only a
+  /// successful frame generation replaces the stored key — a
+  /// failed run leaves the previous key (or unkeyed state)
+  /// exactly as it was, and the note says so.
+  Future<void> _rekeyLogoVideo(int? manualArgb) async {
+    final preset = _preset;
+    final videoPath = preset?.logoVideoPath;
+    if (preset == null || videoPath == null || _logoVideoBusy) return;
+    setState(() {
+      _logoVideoBusy = true;
+      _logoVideoKeyPickArmed = false;
+    });
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      final dir = Directory(p.join(docs.path, 'news_logos'));
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      final videoFile = File(videoPath);
+      final workDir = Directory(p.join(dir.path, 'keywork_$stamp'));
+      var argb = manualArgb;
+      if (argb == null) {
+        final detection = await LogoKeyService.detectBackground(
+          video: videoFile,
+          workDir: workDir,
+        );
+        argb = detection?.argb;
+      }
+      if (argb == null) {
+        if (mounted) {
+          setState(() {
+            _logoVideoBusy = false;
+            _logoVideoKeyNote =
+                'No solid background found — the video stays as it was.';
+          });
+        }
+        return;
+      }
+      final keyArgb = argb;
+      final framesDir = Directory(p.join(dir.path, 'keyed_$stamp'));
+      final frames = await LogoKeyService.generateKeyedFrames(
+        video: videoFile,
+        outDir: framesDir,
+        keyArgb: keyArgb,
+      );
+      if (frames.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _logoVideoBusy = false;
+            _logoVideoKeyNote =
+                'The video could not be re-keyed — nothing changed.';
+          });
+        }
+        return;
+      }
+      final still = await LogoKeyService.extractKeyedStill(
+        video: videoFile,
+        workDir: workDir,
+        keyArgb: keyArgb,
+      );
+      preset.logoVideoKeyColor = keyArgb;
+      preset.logoKeyedFramesDir = framesDir.path;
+      if (still != null) preset.logoVideoStillPath = still.path;
+      await persistPresetChange(preset);
+      if (!mounted) return;
+      setState(() {
+        _logoVideoBusy = false;
+        _logoVideoKeyNote =
+            'Background removed — colour '
+            '${LogoKeyService.displayHex(keyArgb)} keyed out.';
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _logoVideoBusy = false;
+          _logoVideoKeyNote =
+              'The video could not be re-keyed — nothing changed.';
+        });
+      }
+    }
+  }
+
+  /// Point #43: remove the video's key — the frames directory
+  /// is dropped and the video plays unkeyed again.
+  Future<void> _clearLogoVideoKey() async {
+    final preset = _preset;
+    if (preset == null) return;
+    preset.logoVideoKeyColor = null;
+    preset.logoKeyedFramesDir = null;
+    _logoVideoKeyPickArmed = false;
+    _logoVideoKeyNote = 'Background key removed — the video plays as-is.';
+    await persistPresetChange(preset);
+    if (!mounted) return;
+    setState(() {});
   }
 
   /// Build 12 (point #13): pick a logo VIDEO, then detect +
@@ -8392,6 +9240,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     preset.logoVideoKeyColor = null;
     preset.logoKeyedFramesDir = null;
     preset.logoVideoStillPath = null;
+    // v1.27.0 (Part 5B): the image key state goes too.
+    preset.logoImageSourcePath = null;
+    preset.logoImageKeyColor = null;
+    _logoKeyPickArmed = false;
+    _logoImageKeyNote = '';
     await persistPresetChange(preset);
     if (!mounted) return;
     setState(() {});
@@ -8407,6 +9260,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     final photo = project.reporterPhotoPath;
     final repOv = _elementOv(project, NewsElement.reporter);
     return _panelShell('Reporter', [
+      const _NsSection('main', 'Name', Icons.person_pin_outlined),
       const Text(
         'NUMAINDAY KA NAAM',
         style: TextStyle(
@@ -8585,6 +9439,13 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           style: const TextStyle(color: Colors.grey, fontSize: 12),
         ),
       ],
+      const _NsSection(
+        'background',
+        'Background',
+        Icons.image_not_supported_outlined,
+      ),
+      _reporterKeySection(project),
+      const _NsSection('style', 'Style', Icons.text_fields),
       const SizedBox(height: 12),
       const Text(
         'Naam ka font',
@@ -8643,6 +9504,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               : () {
                   setState(() {
                     project.reporterPhotoPath = null;
+                    // Point #43: the chroma key state goes
+                    // with the photo — no leftovers.
+                    project.reporterKeySourcePath = null;
+                    project.reporterKeyColor = null;
+                    _reporterKeyPickArmed = false;
                     _reporterStatus = '';
                     _reporterShowBgChoices = false;
                   });
@@ -8715,6 +9581,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     }
     setState(() {
       project.reporterPhotoPath = copied;
+      // Point #43: a fresh photo resets the manual chroma
+      // key — the new copy becomes the key's source.
+      project.reporterKeySourcePath = copied;
+      project.reporterKeyColor = null;
+      _reporterKeyPickArmed = false;
       _reporterStatus = 'Photo placed — in the block preview '
           'has come opposite the logo.';
     });
@@ -8839,6 +9710,326 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     }
   }
 
+  /// Point #43 (v1.28.0): the reporter photo's MANUAL chroma
+  /// key section. The AI BG Remove (in the Name & Photo
+  /// section) is the automatic path for any photo; this is the
+  /// chroma path for a photo on a SOLID background — auto
+  /// border detection or an eyedropper pick, with tolerance.
+  /// Same discipline as the logo's key: the key is computed
+  /// from the un-keyed source ([NewsProject.reporterKeySourcePath])
+  /// and written to a COPY; preview + export both read
+  /// [NewsProject.reporterPhotoPath], so they cannot disagree.
+  Widget _reporterKeySection(NewsProject project) {
+    final photo = project.reporterPhotoPath;
+    final keyed = project.reporterKeyColor != null;
+    final sourcePath = project.reporterKeySourcePath ?? photo;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Divider(height: 18),
+        const Text(
+          'Background (chroma key)',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          photo == null
+              ? 'Attach a photo first — then a solid background '
+                  'can be keyed out here.'
+              : 'For a photo on a SOLID background (like a '
+                  'green screen): detect the colour automatically, '
+                  'or pick it off the photo yourself.',
+          style: const TextStyle(color: Colors.grey, fontSize: 12),
+        ),
+        if (_reporterBusy) ...[
+          const SizedBox(height: 8),
+          const LinearProgressIndicator(
+            key: Key('reporterKeyBusyProgress'),
+            minHeight: 3,
+          ),
+        ],
+        if (_reporterStatus.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(
+            _reporterStatus,
+            key: const Key('reporterKeyStatus'),
+            style: const TextStyle(color: Colors.grey, fontSize: 12),
+          ),
+        ],
+        if (keyed) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Container(
+                width: 18,
+                height: 18,
+                decoration: BoxDecoration(
+                  color: Color(project.reporterKeyColor!),
+                  border: Border.all(color: Colors.white24),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'Keyed colour ${LogoKeyService.displayHex(project.reporterKeyColor!)}',
+                style: const TextStyle(fontSize: 12.5),
+              ),
+            ],
+          ),
+        ],
+        if (photo != null) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              const Text('Tolerance'),
+              Expanded(
+                child: Slider(
+                  key: const Key('reporterKeyToleranceSlider'),
+                  value: project.reporterKeyTolerance.clamp(0.05, 0.60),
+                  min: 0.05,
+                  max: 0.60,
+                  divisions: 22,
+                  label:
+                      '${(project.reporterKeyTolerance * 100).round()}%',
+                  onChanged: _reporterBusy
+                      ? null
+                      : (v) {
+                          setState(
+                            () => project.reporterKeyTolerance = v,
+                          );
+                          _scheduleSave();
+                        },
+                  onChangeEnd: _reporterBusy
+                      ? null
+                      : (v) {
+                          final c = project.reporterKeyColor;
+                          if (c != null) _applyReporterKey(c, v);
+                        },
+                ),
+              ),
+              Text('${(project.reporterKeyTolerance * 100).round()}%'),
+            ],
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              OutlinedButton.icon(
+                key: const Key('reporterKeyAutoButton'),
+                onPressed: _reporterBusy ? null : _autoKeyReporter,
+                icon: const Icon(Icons.auto_fix_high, size: 17),
+                label: const Text('Auto remove (chroma)'),
+              ),
+              OutlinedButton.icon(
+                key: const Key('reporterKeyPickButton'),
+                onPressed: _reporterBusy
+                    ? null
+                    : () async {
+                        if (_reporterKeyPickArmed) {
+                          setState(() => _reporterKeyPickArmed = false);
+                          return;
+                        }
+                        if (sourcePath == null) return;
+                        final decoded =
+                            await LogoKeyService.decodeImageFile(
+                          File(sourcePath),
+                        );
+                        if (!mounted) return;
+                        setState(() {
+                          _reporterKeySourceSize = decoded == null
+                              ? null
+                              : Size(
+                                  decoded.width.toDouble(),
+                                  decoded.height.toDouble(),
+                                );
+                          _reporterKeyPickArmed = decoded != null;
+                          if (decoded == null) {
+                            _reporterStatus =
+                                'This photo could not be read for picking.';
+                          }
+                        });
+                      },
+                icon: const Icon(Icons.colorize, size: 17),
+                label: Text(
+                  _reporterKeyPickArmed
+                      ? 'Tap the photo below…'
+                      : 'Pick key colour',
+                ),
+              ),
+              if (keyed)
+                OutlinedButton.icon(
+                  key: const Key('reporterKeyRemoveButton'),
+                  onPressed: _reporterBusy ? null : _clearReporterKey,
+                  icon: const Icon(Icons.undo, size: 17),
+                  label: const Text('Remove key'),
+                ),
+            ],
+          ),
+          if (_reporterKeyPickArmed && sourcePath != null) ...[
+            const SizedBox(height: 8),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final boxW = constraints.maxWidth;
+                const boxH = 180.0;
+                return GestureDetector(
+                  key: const Key('reporterKeyDropper'),
+                  onTapDown: (details) async {
+                    final img = _reporterKeySourceSize;
+                    if (img == null || img.width <= 0 || img.height <= 0) {
+                      return;
+                    }
+                    final scale =
+                        math.min(boxW / img.width, boxH / img.height);
+                    final dw = img.width * scale;
+                    final dh = img.height * scale;
+                    final ox = (boxW - dw) / 2;
+                    final oy = (boxH - dh) / 2;
+                    final fx = (details.localPosition.dx - ox) / dw;
+                    final fy = (details.localPosition.dy - oy) / dh;
+                    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+                    final argb = await LogoKeyService.sampleImagePixel(
+                      File(sourcePath),
+                      fx,
+                      fy,
+                    );
+                    if (!mounted || argb == null) return;
+                    setState(() => _reporterKeyPickArmed = false);
+                    await _applyReporterKey(
+                      argb,
+                      project.reporterKeyTolerance,
+                    );
+                  },
+                  child: Container(
+                    width: boxW,
+                    height: boxH,
+                    decoration: BoxDecoration(
+                      color: TjProTheme.motionPanel,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFFFC800)),
+                    ),
+                    child: Image.file(
+                      File(sourcePath),
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+
+  /// Point #43: key the reporter photo's [argb] background out
+  /// (from the un-keyed source) into a fresh copy and point
+  /// the project at it. The source file is never modified.
+  Future<void> _applyReporterKey(int argb, double tolerance) async {
+    final project = _project;
+    if (project == null || _reporterBusy) return;
+    final sourcePath =
+        project.reporterKeySourcePath ?? project.reporterPhotoPath;
+    if (sourcePath == null) return;
+    setState(() {
+      _reporterBusy = true;
+      _reporterStatus = 'Removing the background (chroma)…';
+    });
+    try {
+      final dir = await reporterDir();
+      final out = File(
+        p.join(
+          dir.path,
+          'reporter_keyed_${DateTime.now().millisecondsSinceEpoch}.png',
+        ),
+      );
+      final ok = await LogoKeyService.keyImageFile(
+        source: File(sourcePath),
+        keyArgb: argb,
+        tolerance: tolerance,
+        out: out,
+      );
+      if (!mounted) return;
+      if (ok) {
+        setState(() {
+          project.reporterKeySourcePath = sourcePath;
+          project.reporterKeyColor = argb;
+          project.reporterKeyTolerance = tolerance;
+          project.reporterPhotoPath = out.path;
+          _reporterStatus =
+              'Background removed (chroma) — colour '
+              '${LogoKeyService.displayHex(argb)} keyed out. The '
+              'preview and the export both use the keyed photo.';
+        });
+        _scheduleSave();
+      } else {
+        setState(() {
+          _reporterStatus =
+              'The background could not be removed from this photo.';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _reporterStatus =
+              'The background could not be removed from this photo.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _reporterBusy = false);
+    }
+  }
+
+  /// Point #43: the reporter chroma AUTO path — border
+  /// detection on the un-keyed source (the still-image twin of
+  /// the logo video's pick-time detection).
+  Future<void> _autoKeyReporter() async {
+    final project = _project;
+    if (project == null || _reporterBusy) return;
+    final sourcePath =
+        project.reporterKeySourcePath ?? project.reporterPhotoPath;
+    if (sourcePath == null) return;
+    setState(() {
+      _reporterBusy = true;
+      _reporterStatus = 'Checking the background…';
+    });
+    final detection = await LogoKeyService.detectImageBackground(
+      File(sourcePath),
+    );
+    if (!mounted) return;
+    if (detection == null) {
+      setState(() {
+        _reporterBusy = false;
+        _reporterStatus =
+            'No solid background found — pick the colour yourself, '
+            'or use the AI BG Remove.';
+      });
+      return;
+    }
+    setState(() => _reporterBusy = false);
+    await _applyReporterKey(
+      detection.argb,
+      project.reporterKeyTolerance,
+    );
+  }
+
+  /// Point #43: undo the reporter chroma key — the photo goes
+  /// back to the untouched source.
+  void _clearReporterKey() {
+    final project = _project;
+    if (project == null) return;
+    setState(() {
+      if (project.reporterKeySourcePath != null) {
+        project.reporterPhotoPath = project.reporterKeySourcePath;
+      }
+      project.reporterKeySourcePath = null;
+      project.reporterKeyColor = null;
+      _reporterKeyPickArmed = false;
+      _reporterStatus =
+          'Background key removed — the original photo is back.';
+    });
+    _scheduleSave();
+  }
+
   /// Audio panel (v1.5.2, fix #56): the trio — Record / Import /
   /// Text se Audio — as ONE row of full-width professional
   /// buttons in the editors' panel-button pattern (filled
@@ -8852,6 +10043,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// tehreer likhein.' and nothing else) read as an empty sheet.
   Widget _audioPanel(NewsProject project) {
     return _panelShell('Audio', [
+      const _NsSection('voice', 'Voice', Icons.mic),
       Row(
         children: [
           Expanded(
@@ -8931,6 +10123,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             ],
           ),
         ),
+      const _NsSection('music', 'Music', Icons.audiotrack_outlined),
       const SizedBox(height: 16),
       const Text(
         'Background Music',
@@ -9180,6 +10373,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// generate button at all.
   Widget _voicePanel(NewsProject project) {
     return _panelShell('Voice', [
+      const _NsSection('create', 'Create', Icons.record_voice_over_outlined),
       const Text(
         'Tehreer — voice isi se banegi',
         style: TextStyle(fontWeight: FontWeight.bold),
@@ -9273,6 +10467,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           },
         ),
       ),
+      const _NsSection('music', 'Music', Icons.audiotrack_outlined),
       // Build 12 (point #14f): the BACKGROUND MUSIC toggle —
       // the Audio tool mein selected music (store item ya
       // built-in track) export mein voiceover ke neeche lage
@@ -9384,6 +10579,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       'urdu_kasheeda_gold',
     ];
     return _panelShell('Captions', [
+      const _NsSection(
+        'captions',
+        'Captions',
+        Icons.closed_caption_outlined,
+      ),
       Row(
         children: [
           Expanded(
@@ -9471,6 +10671,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ),
         ],
       ),
+      const _NsSection('style', 'Style', Icons.style),
       const SizedBox(height: 14),
       const Text(
         'Dynamic Captions (CapCut style)',
@@ -9728,6 +10929,23 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
 /// preview (Option 35, redesign Build 2) — the classic
 /// two-grey grid every graphics editor uses to show where
 /// an image is empty.
+/// Point #42 (v1.28.0): a section boundary inside a Maker
+/// panel's child list. [_NewsMakerScreenState._panelShell]
+/// splits the list at these markers: each marker starts a new
+/// drill section whose label appears in the bottom sub-bar
+/// while the tool is open, and only that section's children
+/// render in the panel. The marker itself never renders.
+class _NsSection extends StatelessWidget {
+  const _NsSection(this.id, this.label, this.icon);
+
+  final String id;
+  final String label;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
+
 class _CheckerboardPainter extends CustomPainter {
   const _CheckerboardPainter();
 

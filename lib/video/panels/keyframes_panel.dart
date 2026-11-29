@@ -8,6 +8,8 @@ library;
 import 'package:flutter/material.dart';
 import '../../theme.dart';
 import '../../services/pro_editor.dart';
+import '../clip_keyframes.dart';
+import '../keyframe_track.dart';
 import '../video_editor_controller.dart';
 import '../video_editor_panels.dart';
 import '../widgets/panel_controls.dart';
@@ -205,7 +207,177 @@ class KeyframesPanel extends StatelessWidget {
       ],
     ];
   }
+  /// v1.28.0 (CapCut programme, CHECK 12): per-clip MULTI-POINT
+  /// keyframes. Unlike the two tracks above (whole timeline,
+  /// exactly two poses), these live ON the selected clip — one
+  /// [ClipKeyframeTrack] per property, at clip-local times,
+  /// with any number of points and a per-segment easing. The
+  /// stage preview evaluates them at the playhead; the export
+  /// does not render them yet (stated on the section itself —
+  /// no fake promise).
+  List<Widget> _clipKeyframeWidgets(BuildContext context) {
+    final property = host.ckfProperty;
+    final points = host.clipKeyframePoints(property);
+    final selectedTime = host.ckfSelectedTime;
+    KeyframePoint? selectedPoint;
+    if (selectedTime != null) {
+      for (final pt in points) {
+        if ((pt.timeSec - selectedTime).abs() <= 1e-4) {
+          selectedPoint = pt;
+        }
+      }
+    }
+    final hasClips = host.clips.isNotEmpty;
+    return [
+      const Divider(height: 32),
+      SectionTitle('Clip keyframes (multi-point)'),
+      const Text(
+        'Animate the PIP inset for the SELECTED clip: pick a '
+        'property, move the playhead inside the clip, and add a '
+        'keyframe — it captures the value the inset has right '
+        'now. Add more points for multi-step motion; each '
+        'point\'s easing shapes the move to the next point.',
+        style: TextStyle(color: Colors.grey, fontSize: 12),
+      ),
+      const SizedBox(height: 8),
+      iconChoiceRail(host, [
+        for (final p in clipKeyframePanelProperties)
+          iconChoiceItem(
+            host,
+            icon: switch (p) {
+              KeyframeProperty.posX => Icons.swap_horiz,
+              KeyframeProperty.posY => Icons.swap_vert,
+              KeyframeProperty.scale => Icons.aspect_ratio,
+              KeyframeProperty.rotationDeg => Icons.rotate_right,
+              KeyframeProperty.opacity => Icons.opacity,
+              KeyframeProperty.volume => Icons.volume_up,
+            },
+            label: clipKeyframePropertyLabel(p),
+            selected: property == p,
+            onTap: () => host.update(() {
+              host.ckfProperty = p;
+              host.ckfSelectedTime = null;
+            }),
+          ),
+      ]),
+      const SizedBox(height: 8),
+      if (hasClips)
+        Text(
+          'Playhead in clip: '
+          '${host.selectedClipLocalTimeSec.toStringAsFixed(2)}s · '
+          'current ${clipKeyframePropertyLabel(property)}: '
+          '${host.clipKeyframeCurrentValue(property).toStringAsFixed(2)}',
+          style: const TextStyle(color: Colors.grey, fontSize: 12),
+        )
+      else
+        const Text(
+          'Add a clip first — keyframes live on the selected clip.',
+          style: TextStyle(color: Colors.grey, fontSize: 12),
+        ),
+      const SizedBox(height: 6),
+      ElevatedButton.icon(
+        key: const Key('clipKfAddButton'),
+        onPressed: hasClips
+            ? () => host.addClipKeyframeAtPlayhead()
+            : null,
+        icon: const Icon(Icons.add, size: 18),
+        label: Text(
+          'Add keyframe at playhead '
+          '(${host.selectedClipLocalTimeSec.toStringAsFixed(2)}s)',
+        ),
+      ),
+      const SizedBox(height: 8),
+      if (points.isEmpty)
+        const Text(
+          'No keyframes for this property yet.',
+          style: TextStyle(color: Colors.grey, fontSize: 12),
+        ),
+      for (final pt in points)
+        ListTile(
+          key: Key('clipKfPoint-${pt.timeSec}'),
+          dense: true,
+          selected: selectedPoint != null &&
+              (pt.timeSec - selectedPoint.timeSec).abs() <= 1e-4,
+          title: Text(
+            '${pt.timeSec.toStringAsFixed(2)}s → '
+            '${pt.value.toStringAsFixed(2)}',
+          ),
+          subtitle: Text('Easing: ${_ckfEasingLabel(pt.easingToNext)}'),
+          onTap: () =>
+              host.update(() => host.ckfSelectedTime = pt.timeSec),
+          trailing: IconButton(
+            key: Key('clipKfDelete-${pt.timeSec}'),
+            icon: const Icon(Icons.delete_outline, size: 20),
+            onPressed: () => host.removeClipKeyframe(property, pt.timeSec),
+          ),
+        ),
+      if (selectedPoint != null) ...[
+        const SizedBox(height: 4),
+        const Text(
+          'Easing from the selected point',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 6),
+        iconChoiceRail(host, [
+          for (final e in KfEasing.values)
+            iconChoiceItem(
+              host,
+              icon: switch (e) {
+                KfEasing.linear => Icons.trending_flat,
+                KfEasing.easeInQuad ||
+                KfEasing.easeInCubic =>
+                  Icons.trending_up,
+                KfEasing.easeOutQuad ||
+                KfEasing.easeOutCubic =>
+                  Icons.trending_down,
+                KfEasing.easeInOutQuad ||
+                KfEasing.easeInOutCubic =>
+                  Icons.show_chart,
+                KfEasing.easeOutBounce ||
+                KfEasing.easeInOutBounce =>
+                  Icons.bubble_chart,
+                KfEasing.bezier => Icons.gesture,
+              },
+              label: _ckfEasingLabel(e),
+              selected: selectedPoint.easingToNext == e,
+              onTap: () => host.setClipKeyframeEasing(
+                property,
+                selectedPoint!.timeSec,
+                e,
+              ),
+            ),
+        ]),
+      ],
+      const SizedBox(height: 8),
+      const Text(
+        'Preview only for now: clip keyframes move the inset in '
+        'the preview; the export does not render them yet — the '
+        'two-pose tracks above DO export.',
+        style: TextStyle(color: Colors.grey, fontSize: 12),
+      ),
+    ];
+  }
+
   @override
-  Widget build(BuildContext context) =>
-      panelDrillOrColumn(host, buildChildren(context));
+  Widget build(BuildContext context) => panelDrillOrColumn(host, [
+        ...buildChildren(context),
+        // v1.28.0: appended HERE (not in buildChildren) so the
+        // section exists even on buildChildren's early-return
+        // path (anchor miss returns the raw legacy body).
+        ..._clipKeyframeWidgets(context),
+      ]);
 }
+
+/// Short chip label for a [KfEasing] (v1.28.0 clip keyframes).
+String _ckfEasingLabel(KfEasing e) => switch (e) {
+      KfEasing.linear => 'Linear',
+      KfEasing.easeInQuad => 'In quad',
+      KfEasing.easeOutQuad => 'Out quad',
+      KfEasing.easeInOutQuad => 'In-out quad',
+      KfEasing.easeInCubic => 'In cubic',
+      KfEasing.easeOutCubic => 'Out cubic',
+      KfEasing.easeInOutCubic => 'In-out cubic',
+      KfEasing.easeOutBounce => 'Bounce out',
+      KfEasing.easeInOutBounce => 'Bounce in-out',
+      KfEasing.bezier => 'Bezier',
+    };

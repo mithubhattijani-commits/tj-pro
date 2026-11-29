@@ -1172,6 +1172,8 @@ class VideoEditorExportController {
               margin: 24,
               outLabel: '[vout]',
               windowEnable: pipEnable,
+            freeXNorm: host.pipFreePosActive ? host.pipFreeX : null,
+            freeYNorm: host.pipFreePosActive ? host.pipFreeY : null,
             );
           } else {
             if (host.pipMask != 'none') {
@@ -1228,6 +1230,8 @@ class VideoEditorExportController {
             margin: 24,
             outLabel: '[vout]',
             windowEnable: pipEnable,
+          freeXNorm: host.pipFreePosActive ? host.pipFreeX : null,
+          freeYNorm: host.pipFreePosActive ? host.pipFreeY : null,
           );
         } else {
           final baseSize = await VideoExportService.probeVideoSize(File(out));
@@ -1249,6 +1253,8 @@ class VideoEditorExportController {
               margin: 24,
               outLabel: '[vout]',
               windowEnable: pipEnable,
+            freeXNorm: host.pipFreePosActive ? host.pipFreeX : null,
+            freeYNorm: host.pipFreePosActive ? host.pipFreeY : null,
             );
           } else {
             if (host.pipMask != 'none') {
