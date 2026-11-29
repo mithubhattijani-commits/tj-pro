@@ -325,6 +325,25 @@ class AppConfig {
     // cb.rnnn = the general-purpose speech model (conjoined-burgers).
     'rnnoise_models/cb.rnnn':
         'https://raw.githubusercontent.com/GregorR/rnnoise-models/master/conjoined-burgers-2018-08-28/cb.rnnn',
+    // v1.30.0 — AI outpaint / restore / markup packs. All URLs are
+    // pinned to a Hugging Face commit (the file at that commit is
+    // immutable) and the sizes in ModelPackService.packs were
+    // measured from the served files themselves on 2026-11-29
+    // (byte counts + SHA-256 where the model card publishes one).
+    // LaMa big-lama fp32 (Apache-2.0) — AI outpainting.
+    'lama_outpaint_512/lama_fp32.onnx':
+        'https://huggingface.co/smile-forge/big-lama-onnx/resolve/4211d2c742f0e3c1076f7e53fcea6cc374addbe8/inpainter/inpainter.onnx',
+    // GFPGAN v1.4 INT8 (Apache-2.0) — face restore.
+    'gfpgan_v14_int8/gfpgan_v1.4_int8.onnx':
+        'https://huggingface.co/momoapps/optimix-models/resolve/1004324403ed73e38d47a116ab7970dc30612a9a/gfpgan-v1.4-int8.onnx',
+    // DDColor paper-tiny INT8 (Apache-2.0) — photo colorize.
+    'ddcolor_tiny_512/ddcolor_tiny.onnx':
+        'https://huggingface.co/momoapps/optimix-models/resolve/1004324403ed73e38d47a116ab7970dc30612a9a/ddcolor-paper-tiny-int8.onnx',
+    // MobileSAM ViT-T (upstream Apache-2.0) — tap-to-select markup.
+    'mobile_sam_vit_t/mobile_sam_encoder.onnx':
+        'https://huggingface.co/hkn1304/mobilesam-onnx/resolve/1e1d62671db21002d7665374367dbda8dae6aa30/mobile_sam_encoder.onnx',
+    'mobile_sam_vit_t/mobile_sam_decoder.onnx':
+        'https://huggingface.co/hkn1304/mobilesam-onnx/resolve/1e1d62671db21002d7665374367dbda8dae6aa30/mobile_sam_decoder.onnx',
   };
 }
 

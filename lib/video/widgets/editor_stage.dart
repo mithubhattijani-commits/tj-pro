@@ -1106,7 +1106,15 @@ class StageCanvas extends StatelessWidget {
                 child: Stack(
                   children: [
                     Positioned.fill(
-                      child: ColoredBox(color: host.frameBackdropColor()),
+                      // v1.30.0: gradient canvas fill previews with
+                      // the same linear gradient the export renders
+                      // (CanvasGradientBackground.toPreviewDecoration).
+                      child: host.canvasGradientBackground == null
+                          ? ColoredBox(color: host.frameBackdropColor())
+                          : Container(
+                              decoration: host.canvasGradientBackground!
+                                  .toPreviewDecoration(),
+                            ),
                     ),
                     // Transformed content (media + text + track
                     // pin): the export's transform pass scales the
@@ -1303,6 +1311,15 @@ class StageCanvas extends StatelessWidget {
     );
   }
 
+  /// v1.30.0: the Video Effects Pack preview — the chosen
+  /// effect's ColorFilter over the graded media (null = no
+  /// effect, media passes through untouched).
+  Widget _withEffectPreview(Widget media) {
+    final filter = host.effectPreviewFilter;
+    if (filter == null) return media;
+    return ColorFiltered(colorFilter: filter, child: media);
+  }
+
   Widget _stageMediaLayer(
     VideoClip clip,
     VideoPlayerController? ctrl,
@@ -1316,7 +1333,7 @@ class StageCanvas extends StatelessWidget {
         onScaleUpdate: host.onStageScaleUpdate,
         onDoubleTap: host.resetStageTransform,
         child: _mainMasked(
-          _adjustOverlays(
+          _withEffectPreview(_adjustOverlays(
             ColorFiltered(
               colorFilter: ColorFilter.matrix(host.stageMatrix),
               child: Image.file(
@@ -1326,7 +1343,7 @@ class StageCanvas extends StatelessWidget {
                 height: double.infinity,
               ),
             ),
-          ),
+          )),
           clip.aspectRatio,
         ),
       );
@@ -1352,12 +1369,12 @@ class StageCanvas extends StatelessWidget {
       child: Stack(
         children: [
           _mainMasked(
-            _adjustOverlays(
+            _withEffectPreview(_adjustOverlays(
               ColorFiltered(
                 colorFilter: ColorFilter.matrix(host.stageMatrix),
                 child: VideoPlayer(ctrl),
               ),
-            ),
+            )),
             ctrl.value.aspectRatio,
           ),
           if (host.trackStartX != null)

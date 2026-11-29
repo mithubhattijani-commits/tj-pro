@@ -25,6 +25,8 @@ import '../services/fx_pack.dart';
 import '../services/pro_vision.dart';
 import '../services/video_export_service.dart';
 import 'editor_models.dart';
+import 'effects_pack.dart';
+import 'editor_enhancements.dart';
 import 'keyframe_track.dart';
 
 /// The surface of the editor State that the split-out widgets use.
@@ -97,6 +99,15 @@ abstract class VideoEditorController {
   set canvasFill(String value);
   String get canvasFillColor;
   set canvasFillColor(String value);
+  // v1.30.0: gradient canvas fill (lib/video/editor_enhancements.dart).
+  // [canvasFillColor] is the gradient START colour; these are the
+  // END colour key (same key set as the fill colours) + angle.
+  // [canvasGradientBackground] is null unless fill == 'gradient'.
+  String get canvasGradientEndColor;
+  set canvasGradientEndColor(String value);
+  double get canvasGradientAngle;
+  set canvasGradientAngle(double value);
+  CanvasGradientBackground? get canvasGradientBackground;
   bool get captionDrawtextFallback;
   set captionDrawtextFallback(bool value);
   String get captionLocale;
@@ -178,6 +189,10 @@ abstract class VideoEditorController {
   set exportCancelRequested(bool value);
   int get exportFps;
   set exportFps(int value);
+  // v1.30.0: export codec — 'h264' (default) or 'h265' (HEVC
+  // hardware via HevcHardwareExporter, H.264 fallback).
+  String get exportCodec;
+  set exportCodec(String value);
   bool get exporting;
   set exporting(bool value);
   Future<void> extractClipAudio();
@@ -186,6 +201,16 @@ abstract class VideoEditorController {
   set filter(String value);
   double get filterIntensity;
   set filterIntensity(double value);
+  // v1.30.0: Video Effects Pack (lib/video/effects_pack.dart) —
+  // the chosen preset + intensity; [effectPreviewFilter] is the
+  // Flutter preview overlay (null = no effect). The export reads
+  // these through the controller (extra -vf chain, or the
+  // -filter_complex post-pass for dreamGlow).
+  VideoEffectType get videoEffect;
+  set videoEffect(VideoEffectType value);
+  double get videoEffectIntensity;
+  set videoEffectIntensity(double value);
+  ColorFilter? get effectPreviewFilter;
   String? get fontFile;
   set fontFile(String? value);
   Color frameBackdropColor();
@@ -324,6 +349,16 @@ abstract class VideoEditorController {
   set pipPosition(PipPosition value);
   double get pipScale;
   set pipScale(double value);
+  // v1.30.0: PIP trim + speed (lib/video/editor_enhancements.dart
+  // PipClipConfig). [pipTrimEndSec] <= 0 means "to the end of the
+  // PIP video". Defaults reproduce the old behaviour exactly
+  // (full PIP video at 1.0x).
+  double get pipTrimStartSec;
+  set pipTrimStartSec(double value);
+  double get pipTrimEndSec;
+  set pipTrimEndSec(double value);
+  double get pipSpeed;
+  set pipSpeed(double value);
   // v1.27.0 (Part 5A): free drag position (normalized top-left
   // inside the main rect); both null = corner preset drives.
   double? get pipFreeX;

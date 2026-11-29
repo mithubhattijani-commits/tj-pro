@@ -30,9 +30,9 @@ class CanvasPanel extends StatelessWidget {
   }
 
   /// Canvas › Background: the SAME Canvas section's Fill part
-  /// (Crop / Blur / Colour + fill colours). InShot's GRADIENT fill
-  /// is not supported by the export's canvas fill — the note in
-  /// the panel says so (PARTIAL, see the test report).
+  /// (Crop / Blur / Colour / Gradient + fill colours). v1.30.0:
+  /// Gradient fill is supported now — the stage previews the
+  /// same linear gradient the export renders.
   List<Widget> backgroundChildren(BuildContext context) {
     final body = TrimPanel(host).buildChildren(context);
     final fillIdx = anchorIndex(
@@ -45,10 +45,6 @@ class CanvasPanel extends StatelessWidget {
     return [
       SectionTitle('Canvas background'),
       ...body.sublist(fillIdx, end),
-      const Text(
-        'Gradient fill is not supported yet — choose Blur or Colour.',
-        style: TextStyle(color: Colors.grey, fontSize: 12),
-      ),
       const Divider(height: 32),
     ];
   }

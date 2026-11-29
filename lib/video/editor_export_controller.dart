@@ -14,6 +14,7 @@ import '../live/news_template.dart';
 import '../news/breaking_templates.dart';
 import '../news/project_handoff.dart';
 import '../services/asset_download_service.dart';
+import '../services/export_settings.dart';
 import '../services/font_registry.dart';
 import '../services/export_death_watcher.dart';
 import '../services/logo_loop_service.dart';
@@ -27,6 +28,10 @@ import '../services/pro_vision.dart';
 import '../services/reel_export_service.dart';
 import '../services/video_export_service.dart';
 import 'editor_models.dart';
+import 'effects_pack.dart';
+import 'editor_enhancements.dart';
+import 'hevc_hardware_exporter.dart';
+import 'keyframe_exporter.dart';
 import 'video_editor_controller.dart';
 import 'widgets/editor_stage.dart' show TimelineMath;
 
@@ -113,7 +118,36 @@ class VideoEditorExportController {
               File(c.stabBakedPath!).existsSync()) {
             host.clips[i] = c.copyWithFile(File(c.stabBakedPath!));
           } else {
-            unbaked++;
+            // v1.30.0: stabilizer AUTO-BAKE at export — a clip
+            // without a bake gets one rendered NOW (same proven
+            // vidstab commands as the Stabilizer tool, via
+            // AutoBakeStabilizer) instead of exporting
+            // unstabilized. A failed bake keeps the original
+            // clip + the honest note below; the export never
+            // fails over a bake.
+            var baked = false;
+            try {
+              host.setStatus('Auto-baking stabilization for clip ${i + 1}…');
+              final bakeOut =
+                  p.join(dir.path, 'stab_auto_${stamp}_$i.mp4');
+              final ok = await AutoBakeStabilizer.stabilizeAndAutoBake(
+                inputPath: c.file.path,
+                outputBakedPath: bakeOut,
+                workDir: dir.path,
+                onStageChanged: (s) => host.setStatus(s),
+              );
+              if (ok && File(bakeOut).existsSync()) {
+                final nc = c.copyWithFile(File(bakeOut));
+                nc.stabBakedPath = bakeOut;
+                nc.stabBakedFor = c.file.path;
+                nc.stabBakedLevel = host.stabLevel;
+                host.clips[i] = nc;
+                baked = true;
+              }
+            } catch (_) {
+              // Guarded: unbaked path below.
+            }
+            if (!baked) unbaked++;
           }
         }
         if (unbaked > 0) {
@@ -235,6 +269,60 @@ class VideoEditorExportController {
       // intermediate as a one-clip export. Multi-clip + beat sync =
       // markers only (no cut).
       var clips = host.clips;
+      // v1.30.0: multi-clip beat auto-cut (MultiClipBeatAutoCutter).
+      // The single-clip path below keeps its own beat handling;
+      // this runs FIRST for multi-clip timelines: beats split every
+      // clip at its global timestamps, each span becomes a sub-clip
+      // (copyWithTrim slices its keyframe tracks too). Photo clips
+      // are excluded — they materialise to video first and cannot
+      // be re-sliced here.
+      if (host.beatAutoCut &&
+          host.beats.isNotEmpty &&
+          clips.length > 1 &&
+          !clips.any((c) => c.isPhoto)) {
+        final spans = <TimelineClipSpan>[
+          for (var i = 0; i < clips.length; i++)
+            TimelineClipSpan(
+              clipId: 'clip_$i',
+              sourcePath: clips[i].file.path,
+              sourceStartSec: clips[i].trimStart,
+              sourceEndSec: clips[i].effectiveEnd,
+            ),
+        ];
+        final cut = MultiClipBeatAutoCutter.splitTimelineOnBeats(
+          clips: spans,
+          beatTimestampsSec: host.beats,
+        );
+        if (cut.length != clips.length) {
+          final rebuilt = <VideoClip>[];
+          var ok = true;
+          for (final span in cut) {
+            VideoClip? src;
+            for (final c in clips) {
+              if (c.file.path == span.sourcePath &&
+                  c.trimStart <= span.sourceStartSec + 1e-6 &&
+                  c.effectiveEnd >= span.sourceEndSec - 1e-6) {
+                src = c;
+                break;
+              }
+            }
+            if (src == null) {
+              ok = false;
+              break;
+            }
+            rebuilt.add(
+              src.copyWithTrim(span.sourceStartSec, span.sourceEndSec),
+            );
+          }
+          if (ok && rebuilt.isNotEmpty) {
+            host.setStatus(
+              'Beat auto-cut: ${clips.length} clips split into '
+              '${rebuilt.length} segments.',
+            );
+            clips = rebuilt;
+          }
+        }
+      }
       // v1.3.0 (§6.1): photo clips are materialised to real video
       // segments first (Ken Burns zoom or a static hold), so every
       // later stage sees ordinary video clips.
@@ -423,6 +511,26 @@ class VideoEditorExportController {
       if (hasRamp) extraParts.add(rampSetpts(rampSegs));
       final String shakeStr = shakeFilter(host.fxShake);
       if (shakeStr.isNotEmpty) extraParts.add(shakeStr);
+      // v1.30.0: Video Effects Pack. Every effect except dreamGlow
+      // is a plain -vf chain and rides here. dreamGlow is a
+      // filtergraph (';') — it CANNOT go in -vf, so it runs as a
+      // -filter_complex post-pass after the main pass (see below);
+      // [effectFilter] is null for it.
+      final VideoEffectPreset effectPreset =
+          VideoEffectsCatalog.presets.firstWhere(
+        (e) => e.type == host.videoEffect,
+        orElse: () => VideoEffectsCatalog.presets.first,
+      );
+      final bool effectIsDreamGlow =
+          host.videoEffect != VideoEffectType.none &&
+              effectPreset.needsFilterComplex;
+      final String? effectFilter = effectIsDreamGlow ||
+              host.videoEffect == VideoEffectType.none
+          ? null
+          : effectPreset.buildFfmpegFilter(host.videoEffectIntensity);
+      if (effectFilter != null && effectFilter != 'null') {
+        extraParts.add(effectFilter);
+      }
       final String? extraVideoFilter = extraParts.isEmpty
           ? null
           : extraParts.join(',');
@@ -433,6 +541,9 @@ class VideoEditorExportController {
       if (gradeStr.isNotEmpty) retryParts.add(gradeStr);
       if (adjustExtra.isNotEmpty) retryParts.add(adjustExtra);
       if (shakeStr.isNotEmpty) retryParts.add(shakeStr);
+      if (effectFilter != null && effectFilter != 'null') {
+        retryParts.add(effectFilter);
+      }
       final String? retryVideoFilter =
           retryParts.isEmpty ? null : retryParts.join(',');
       // Ramp replaces the fixed speed: the video timing comes from the
@@ -520,6 +631,16 @@ class VideoEditorExportController {
       final willBlurFill = clips.length == 1 &&
           host.canvasFill == 'blur' &&
           host.aspect != 'Original';
+      // v1.30.0: gradient fill + clip keyframes + dreamGlow all run
+      // as post-passes after the main pass (see below), so they
+      // count for the intermediate-encode decision too.
+      final willGradient = host.canvasFill == 'gradient' &&
+          host.aspect != 'Original';
+      final willKeyframes = clips.length == 1 &&
+          clips.first.keyframes.values.any((t) => !t.isEmpty) &&
+          effectiveSpeed == 1.0 &&
+          !hasRamp;
+      final willDreamGlow = effectIsDreamGlow;
       final willTransform = host.transformActive;
       final willBgChroma = host.proBgRemove || host.proChroma;
       final willMask = host.mainMask != 'none';
@@ -530,6 +651,9 @@ class VideoEditorExportController {
       final willPip = host.fxPip && host.fxPipVideo.isNotEmpty;
       final willTemplate = host.newsEnabled;
       final postPassAny = willBlurFill ||
+          willGradient ||
+          willKeyframes ||
+          willDreamGlow ||
           willTransform ||
           willBgChroma ||
           willMask ||
@@ -779,6 +903,158 @@ class VideoEditorExportController {
         // before the post-passes run.
         await discardIntermediates(normFiles);
         await discardIntermediates([merged]);
+      }
+
+      // v1.30.0: clip-keyframe export pass (single clip only).
+      // The preview-only keyframe tracks (ClipKeyframeTrack per
+      // property, on the clip) finally animate on export via
+      // KeyframeExporter.buildFfmpegFilterChainFromTracks. Only
+      // when no speed/ramp is active — keyframe times are
+      // clip-local seconds and a speed change would shift them;
+      // with a ramp/speed the export keeps the un-animated video
+      // and says so. Guarded like every post-pass.
+      host.checkExportCancelled();
+      if (willKeyframes) {
+        try {
+          final size = await VideoExportService.probeVideoSize(File(out));
+          if (size != null) {
+            host.setStatus('Applying clip keyframes…');
+            final chain =
+                KeyframeExporter.buildFfmpegFilterChainFromTracks(
+              inputLabel: '0:v',
+              outputLabel: '[vout]',
+              tracks: clips.first.keyframes,
+              canvasWidth: size.width,
+              canvasHeight: size.height,
+              clipDurationSec: clips.first.effectiveDuration,
+              fps: host.exportFps,
+            );
+            final kfOut =
+                p.join(dir.path, 'pve_export_keyframes_$stamp.mp4');
+            final cmd = '-y -i ${FfmpegService.q(out)} '
+                '-filter_complex "$chain" -map "[vout]" -map 0:a? '
+                '-c:v libx264 -preset veryfast -crf 23 -c:a copy '
+                '-movflags +faststart ${FfmpegService.q(kfOut)}';
+            final res = await FfmpegService.run(
+              cmd,
+              intermediate: willGradient ||
+                  willBlurFill ||
+                  willTransform ||
+                  willBgChroma ||
+                  willMask ||
+                  willTitles ||
+                  willPip ||
+                  willTemplate,
+            );
+            if (res.ok) {
+              await advanceTo(kfOut);
+            } else {
+              host.setStatus(
+                'Note: keyframe animation failed; saving without it.',
+              );
+            }
+          }
+        } catch (e) {
+          host.setStatus(
+            'Note: keyframe animation failed ($e); saving without it.',
+          );
+        }
+      } else if (clips.length == 1 &&
+          clips.first.keyframes.values.any((t) => !t.isEmpty) &&
+          (effectiveSpeed != 1.0 || hasRamp)) {
+        host.setStatus(
+          'Note: clip keyframes need normal speed — exporting without '
+          'the keyframe animation (speed/ramp is on).',
+        );
+      }
+
+      // v1.30.0: dreamGlow (Video Effects Pack) — the ONE effect
+      // that is a filtergraph, so it runs here as -filter_complex
+      // instead of in the main pass's -vf chain. Guarded.
+      host.checkExportCancelled();
+      if (effectIsDreamGlow) {
+        try {
+          host.setStatus('Applying Dream Glow effect…');
+          final glowFilter =
+              effectPreset.buildFfmpegFilter(host.videoEffectIntensity);
+          final glowOut =
+              p.join(dir.path, 'pve_export_glow_$stamp.mp4');
+          final cmd = '-y -i ${FfmpegService.q(out)} '
+              '-filter_complex "[0:v]$glowFilter[vout]" -map "[vout]" '
+              '-map 0:a? -c:v libx264 -preset veryfast -crf 23 -c:a copy '
+              '-movflags +faststart ${FfmpegService.q(glowOut)}';
+          final res = await FfmpegService.run(
+            cmd,
+            intermediate: willGradient ||
+                willBlurFill ||
+                willTransform ||
+                willBgChroma ||
+                willMask ||
+                willTitles ||
+                willPip ||
+                willTemplate,
+          );
+          if (res.ok) {
+            await advanceTo(glowOut);
+          } else {
+            host.setStatus(
+              'Note: Dream Glow failed; saving without the effect.',
+            );
+          }
+        } catch (e) {
+          host.setStatus(
+            'Note: Dream Glow failed ($e); saving without the effect.',
+          );
+        }
+      }
+
+      // v1.30.0: gradient canvas fill — the exported video is
+      // composited over the gradient source (same linear gradient
+      // as the stage preview). Guarded like the blur-fill pass.
+      host.checkExportCancelled();
+      if (willGradient) {
+        try {
+          final dims = FfmpegService.exportDims(host.aspect, host.fxQuality);
+          final grad = host.canvasGradientBackground;
+          if (dims != null && grad != null) {
+            host.setStatus('Applying gradient canvas fill…');
+            final src = grad.toFfmpegSource(
+              label: 'bg',
+              width: dims.$1,
+              height: dims.$2,
+              durationSec: exportDurSec,
+              fps: host.exportFps,
+            );
+            final gradOut =
+                p.join(dir.path, 'pve_export_gradient_$stamp.mp4');
+            final cmd = '-y -i ${FfmpegService.q(out)} '
+                '-filter_complex "$src;[bg][0:v]overlay=(W-w)/2:(H-h)/2:'
+                'shortest=1[vout]" -map "[vout]" -map 0:a? '
+                '-c:v libx264 -preset veryfast -crf 23 -c:a copy '
+                '-movflags +faststart ${FfmpegService.q(gradOut)}';
+            final res = await FfmpegService.run(
+              cmd,
+              intermediate: willBlurFill ||
+                  willTransform ||
+                  willBgChroma ||
+                  willMask ||
+                  willTitles ||
+                  willPip ||
+                  willTemplate,
+            );
+            if (res.ok) {
+              await advanceTo(gradOut);
+            } else {
+              host.setStatus(
+                'Note: gradient fill failed; saving without it.',
+              );
+            }
+          }
+        } catch (e) {
+          host.setStatus(
+            'Note: gradient fill failed ($e); saving without it.',
+          );
+        }
       }
 
       // v1.3.0 (§6.5): blur-fill reframe for the SINGLE-clip path
@@ -1126,6 +1402,61 @@ class VideoEditorExportController {
       host.checkExportCancelled();
       if (host.fxPip && host.fxPipVideo.isNotEmpty) {
         final String pipOut = p.join(dir.path, 'pve_export_pip_$stamp.mp4');
+        // v1.30.0: PIP trim + speed pre-pass (PipClipConfig). The
+        // inset is trimmed and re-timed BEFORE the overlay
+        // composite, so the existing snippet (position / scale /
+        // mask / blend / keyframes) works unchanged on the trimmed
+        // file. Guarded: a failed pre-pass keeps the original PIP.
+        var pipInputPath = host.fxPipVideo;
+        final bool pipTrimmed = host.pipTrimStartSec > 0.001 ||
+            host.pipTrimEndSec > 0 ||
+            (host.pipSpeed - 1.0).abs() > 0.001;
+        if (pipTrimmed) {
+          try {
+            final trimCfg = PipClipConfig(
+              filePath: host.fxPipVideo,
+              trimStartSec: host.pipTrimStartSec,
+              trimEndSec:
+                  host.pipTrimEndSec > 0 ? host.pipTrimEndSec : 3600,
+              speed: host.pipSpeed,
+            );
+            final pipTrimOut =
+                p.join(dir.path, 'pve_pip_trim_$stamp.mp4');
+            final hasPipAudio = await ReelExportService.probeHasAudio(
+              File(host.fxPipVideo),
+            );
+            final String trimStart =
+                trimCfg.trimStartSec.toStringAsFixed(3);
+            final String trimEnd = trimCfg.trimEndSec.toStringAsFixed(3);
+            final String trimSpeed =
+                trimCfg.speed.toStringAsFixed(4);
+            final String trimCmd = hasPipAudio
+                ? '-y -i ${FfmpegService.q(host.fxPipVideo)} '
+                    '-filter_complex "[0:v]trim=start=$trimStart:end=$trimEnd,'
+                    'setpts=(PTS-STARTPTS)/$trimSpeed[vout];'
+                    '${trimCfg.buildFfmpegAudioFilter(inputIndex: 0, outLabel: '[aout]')}" '
+                    '-map "[vout]" -map "[aout]" -c:v libx264 -preset veryfast '
+                    '-crf 23 -c:a aac -b:a 128k -movflags +faststart '
+                    '${FfmpegService.q(pipTrimOut)}'
+                : '-y -i ${FfmpegService.q(host.fxPipVideo)} '
+                    '-vf "trim=start=$trimStart:end=$trimEnd,'
+                    'setpts=(PTS-STARTPTS)/$trimSpeed" -an '
+                    '-c:v libx264 -preset veryfast -crf 23 '
+                    '-movflags +faststart ${FfmpegService.q(pipTrimOut)}';
+            final tr = await FfmpegService.run(trimCmd, intermediate: true);
+            if (tr.ok) {
+              pipInputPath = pipTrimOut;
+            } else {
+              host.setStatus(
+                'Note: PIP trim/speed failed; using the full PIP video.',
+              );
+            }
+          } catch (e) {
+            host.setStatus(
+              'Note: PIP trim/speed failed ($e); using the full PIP video.',
+            );
+          }
+        }
         // PIP position/scale: the long-standing defaults, or the
         // channel preset's settings when opened via timeline handoff
         // (Phase 7) — the inset is composited for real, never a
@@ -1177,7 +1508,7 @@ class VideoEditorExportController {
         if (pipKeyframed) {
           final baseSize = await VideoExportService.probeVideoSize(File(out));
           final pipSize = await VideoExportService.probeVideoSize(
-            File(host.fxPipVideo),
+            File(pipInputPath),
           );
           if (baseSize == null || pipSize == null) {
             host.setStatus(
@@ -1255,7 +1586,7 @@ class VideoEditorExportController {
         } else {
           final baseSize = await VideoExportService.probeVideoSize(File(out));
           final pipSize = await VideoExportService.probeVideoSize(
-            File(host.fxPipVideo),
+            File(pipInputPath),
           );
           if (baseSize == null || pipSize == null) {
             // Guarded fallback (FX-pass contract): without probed
@@ -1303,7 +1634,7 @@ class VideoEditorExportController {
           );
         }
         pb.write(' -i ');
-        pb.write(FfmpegService.q(host.fxPipVideo));
+        pb.write(FfmpegService.q(pipInputPath));
         if (pipMaskPath != null) {
           // Build 3 termination fix: the mask PNG goes in as a
           // SINGLE frame, never looped — the alpha chain's
@@ -1597,6 +1928,39 @@ class VideoEditorExportController {
         } catch (e) {
           host.setStatus(
             'Note: intro/outro attach failed ($e); saving without it.',
+          );
+        }
+      }
+
+      // v1.30.0: H.265 (HEVC) export — the codec chosen in the
+      // export dialog. Runs LAST, re-encoding the finished video
+      // through the hardware encoder; the probe inside
+      // HevcHardwareExporter gates it (Android-only) and any
+      // failure falls back to H.264 automatically, so a failed
+      // HEVC attempt never loses the export — the H.264 file is
+      // saved instead, with an honest note.
+      host.checkExportCancelled();
+      if (host.exportCodec == 'h265') {
+        try {
+          host.setStatus('Exporting H.265 (HEVC)…');
+          final hevcOut = p.join(dir.path, 'pve_export_hevc_$stamp.mp4');
+          final res = await HevcHardwareExporter.exportVideo(
+            inputPath: out,
+            outputPath: hevcOut,
+            bitrateKbps: ExportSettings.hevcBitrateKbps(host.fxQuality),
+          );
+          if (res.success) {
+            await advanceTo(hevcOut);
+            host.setStatus(res.userMessage);
+          } else {
+            host.setStatus(
+              'Note: H.265 export failed (${res.userMessage}); '
+              'saving the H.264 video.',
+            );
+          }
+        } catch (e) {
+          host.setStatus(
+            'Note: H.265 export failed ($e); saving the H.264 video.',
           );
         }
       }

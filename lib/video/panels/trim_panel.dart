@@ -451,6 +451,7 @@ class TrimPanel extends StatelessWidget {
           ('none', 'Crop', Icons.crop),
           ('blur', 'Blur', Icons.blur_on),
           ('color', 'Colour', Icons.palette),
+          ('gradient', 'Gradient', Icons.gradient),
         ])
           iconChoiceItem(host, 
             icon: e.$3,
@@ -459,6 +460,63 @@ class TrimPanel extends StatelessWidget {
             onTap: () => host.update(() => host.canvasFill = e.$1),
           ),
       ]),
+      if (host.canvasFill == 'gradient') ...[
+        const SizedBox(height: 6),
+        const Text('Gradient start colour'),
+        const SizedBox(height: 4),
+        iconChoiceRail(host, [
+          for (final e in const [
+            ('black', 'Black', Color(0xFF000000)),
+            ('white', 'White', Color(0xFFFFFFFF)),
+            ('0x1A1A2E', 'Navy', Color(0xFF1A1A2E)),
+            ('0x7C3AED', 'Purple', Color(0xFF7C3AED)),
+          ])
+            iconChoiceItem(host, 
+              icon: Icons.circle,
+              iconColor: e.$3,
+              label: e.$2,
+              selected: host.canvasFillColor == e.$1,
+              onTap: () => host.update(() => host.canvasFillColor = e.$1),
+            ),
+        ]),
+        const SizedBox(height: 6),
+        const Text('Gradient end colour'),
+        const SizedBox(height: 4),
+        iconChoiceRail(host, [
+          for (final e in const [
+            ('black', 'Black', Color(0xFF000000)),
+            ('white', 'White', Color(0xFFFFFFFF)),
+            ('0x1A1A2E', 'Navy', Color(0xFF1A1A2E)),
+            ('0x7C3AED', 'Purple', Color(0xFF7C3AED)),
+          ])
+            iconChoiceItem(host, 
+              icon: Icons.circle,
+              iconColor: e.$3,
+              label: e.$2,
+              selected: host.canvasGradientEndColor == e.$1,
+              onTap: () =>
+                  host.update(() => host.canvasGradientEndColor = e.$1),
+            ),
+        ]),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            const Text('Angle'),
+            Expanded(
+              child: Slider(
+                value: host.canvasGradientAngle,
+                min: 0,
+                max: 360,
+                divisions: 24,
+                label: '${host.canvasGradientAngle.round()}°',
+                onChanged: (v) =>
+                    host.update(() => host.canvasGradientAngle = v),
+              ),
+            ),
+            Text('${host.canvasGradientAngle.round()}°'),
+          ],
+        ),
+      ],
       if (host.canvasFill == 'color') ...[
         const SizedBox(height: 6),
         const Text('Fill colour'),

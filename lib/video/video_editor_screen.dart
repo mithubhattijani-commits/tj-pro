@@ -47,6 +47,8 @@ import '../services/video_export_service.dart';
 import 'editor_stage.dart';
 import 'adjust_params.dart';
 import 'editor_models.dart';
+import 'effects_pack.dart';
+import 'editor_enhancements.dart';
 import 'timeline_edit_ops.dart';
 import 'keyframe_track.dart';
 import 'clip_keyframes.dart';
@@ -179,9 +181,31 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   bool get _transformActive =>
       _tfScale != 1 || _tfX != 0 || _tfY != 0 || _tfRot != 0 || _tfOpacity != 1;
 
-  /// §6.5 canvas fill: 'none' (crop), 'blur' or 'color'.
+  /// §6.5 canvas fill: 'none' (crop), 'blur', 'color' or
+  /// 'gradient' (v1.30.0). 'color'/'gradient' share [_canvasFillColor]
+  /// as the fill / gradient START colour.
   String _canvasFill = 'none';
   String _canvasFillColor = 'black';
+
+  /// v1.30.0: gradient fill END colour key (same key set as the
+  /// fill colours) + angle in degrees.
+  String _canvasGradientEndColor = '0x7C3AED';
+  double _canvasGradientAngle = 135;
+
+  /// v1.30.0: Video Effects Pack — chosen preset + intensity
+  /// (0..1). 'none' reproduces the old behaviour exactly.
+  VideoEffectType _videoEffect = VideoEffectType.none;
+  double _videoEffectIntensity = 0.7;
+
+  /// v1.30.0: PIP trim + speed. [_pipTrimEndSec] <= 0 = to the end
+  /// of the PIP video. Defaults = old behaviour (full PIP, 1.0x).
+  double _pipTrimStartSec = 0;
+  double _pipTrimEndSec = -1;
+  double _pipSpeed = 1.0;
+
+  /// v1.30.0: export codec — 'h264' (default) or 'h265' (HEVC
+  /// hardware, H.264 fallback). Set in the export dialog.
+  String _exportCodec = 'h264';
 
   /// §6.1 intro/outro attach slots (picked video files).
   String? _introClipPath;
@@ -860,12 +884,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
     return m;
   }
 
-  /// The canvas frame's backdrop colour on stage: the chosen fill
-  /// colour when Canvas fill = Colour, else black. (Blur fill is
-  /// an export render; the stage keeps the plain backdrop.)
-  Color _frameBackdropColor() {
-    if (_canvasFill != 'color') return Colors.black;
-    switch (_canvasFillColor) {
+  /// Fill-colour key ('black' / 'white' / '0x…' hex) -> Color.
+  /// Shared by the Colour fill backdrop and the gradient fill.
+  static Color _fillColorFromKey(String key) {
+    switch (key) {
       case 'white':
         return Colors.white;
       case '0x1A1A2E':
@@ -875,6 +897,14 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       default:
         return Colors.black;
     }
+  }
+
+  /// The canvas frame's backdrop colour on stage: the chosen fill
+  /// colour when Canvas fill = Colour, else black. (Blur fill is
+  /// an export render; the stage keeps the plain backdrop.)
+  Color _frameBackdropColor() {
+    if (_canvasFill != 'color') return Colors.black;
+    return _fillColorFromKey(_canvasFillColor);
   }
 
   // ---- Build 2 (Phase 2): timeline helpers. ----
@@ -3341,6 +3371,13 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
         'tfOpacity': _tfOpacity,
         'canvasFill': _canvasFill,
         'canvasFillColor': _canvasFillColor,
+        'canvasGradientEndColor': _canvasGradientEndColor,
+        'canvasGradientAngle': _canvasGradientAngle,
+        'videoEffect': _videoEffect.name,
+        'videoEffectIntensity': _videoEffectIntensity,
+        'pipTrimStartSec': _pipTrimStartSec,
+        'pipTrimEndSec': _pipTrimEndSec,
+        'pipSpeed': _pipSpeed,
         'adjBrilliance': _adjBrilliance,
         'adjSharpen': _adjSharpen,
         'adjClarity': _adjClarity,
@@ -3488,6 +3525,17 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
       _tfOpacity = d('tfOpacity', 1);
       _canvasFill = m['canvasFill'] as String? ?? 'none';
       _canvasFillColor = m['canvasFillColor'] as String? ?? 'black';
+      _canvasGradientEndColor =
+          m['canvasGradientEndColor'] as String? ?? '0x7C3AED';
+      _canvasGradientAngle = d('canvasGradientAngle', 135);
+      _videoEffect = VideoEffectType.values.firstWhere(
+        (e) => e.name == (m['videoEffect'] as String? ?? 'none'),
+        orElse: () => VideoEffectType.none,
+      );
+      _videoEffectIntensity = d('videoEffectIntensity', 0.7);
+      _pipTrimStartSec = d('pipTrimStartSec', 0);
+      _pipTrimEndSec = d('pipTrimEndSec', -1);
+      _pipSpeed = d('pipSpeed', 1.0);
       _adjBrilliance = d('adjBrilliance');
       _adjSharpen = d('adjSharpen');
       _adjClarity = d('adjClarity');
@@ -4115,6 +4163,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   Future<bool?> _pickExportSettings() async {
     var q = _fxQuality;
     var fps = _exportFps;
+    var codec = _exportCodec;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -4161,6 +4210,31 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
                   title: Text('$f fps'),
                   onTap: () => setLocal(() => fps = f),
                 ),
+              const SizedBox(height: 8),
+              const Text(
+                'Codec',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              for (final entry in const [
+                ('h264', 'H.264 (compatible everywhere)'),
+                ('h265', 'H.265 HEVC (smaller file, hardware)'),
+              ])
+                ListTile(
+                  dense: true,
+                  leading: Icon(
+                    codec == entry.$1
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                    color: codec == entry.$1 ? TjProTheme.gold : null,
+                  ),
+                  title: Text(entry.$2),
+                  onTap: () => setLocal(() => codec = entry.$1),
+                ),
+              const Text(
+                'H.265 uses the phone hardware encoder and falls back '
+                'to H.264 automatically when the phone has no HEVC encoder.',
+                style: TextStyle(color: Colors.grey, fontSize: 12),
+              ),
             ],
           ),
         ),
@@ -4181,10 +4255,12 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
     setState(() {
       _fxQuality = q;
       _exportFps = fps;
+      _exportCodec = codec;
       _qualityPicked = true;
     });
     _setStatus(
-      'Export: ${const ['720p', '1080p', '4K'][q]} · $fps fps set.',
+      'Export: ${const ['720p', '1080p', '4K'][q]} · $fps fps · '
+      '${codec == 'h265' ? 'H.265' : 'H.264'} set.',
     );
     return true;
   }
@@ -6125,6 +6201,23 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   @override
   set canvasFillColor(String value) => _canvasFillColor = value;
   @override
+  String get canvasGradientEndColor => _canvasGradientEndColor;
+  @override
+  set canvasGradientEndColor(String value) => _canvasGradientEndColor = value;
+  @override
+  double get canvasGradientAngle => _canvasGradientAngle;
+  @override
+  set canvasGradientAngle(double value) => _canvasGradientAngle = value;
+  @override
+  CanvasGradientBackground? get canvasGradientBackground {
+    if (_canvasFill != 'gradient') return null;
+    return CanvasGradientBackground(
+      startColor: _fillColorFromKey(_canvasFillColor),
+      endColor: _fillColorFromKey(_canvasGradientEndColor),
+      angleDegrees: _canvasGradientAngle,
+    );
+  }
+  @override
   bool get captionDrawtextFallback => _captionDrawtextFallback;
   @override
   set captionDrawtextFallback(bool value) => _captionDrawtextFallback = value;
@@ -6262,6 +6355,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   @override
   set exportFps(int value) => _exportFps = value;
   @override
+  String get exportCodec => _exportCodec;
+  @override
+  set exportCodec(String value) => _exportCodec = value;
+  @override
   bool get exporting => _exporting;
   @override
   set exporting(bool value) => _exporting = value;
@@ -6277,6 +6374,23 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   double get filterIntensity => _filterIntensity;
   @override
   set filterIntensity(double value) => _filterIntensity = value;
+  @override
+  VideoEffectType get videoEffect => _videoEffect;
+  @override
+  set videoEffect(VideoEffectType value) => _videoEffect = value;
+  @override
+  double get videoEffectIntensity => _videoEffectIntensity;
+  @override
+  set videoEffectIntensity(double value) => _videoEffectIntensity = value;
+  @override
+  ColorFilter? get effectPreviewFilter {
+    if (_videoEffect == VideoEffectType.none || _comparing) return null;
+    final preset = VideoEffectsCatalog.presets.firstWhere(
+      (e) => e.type == _videoEffect,
+      orElse: () => VideoEffectsCatalog.presets.first,
+    );
+    return preset.buildPreviewColorFilter(_videoEffectIntensity);
+  }
   @override
   String? get fontFile => _fontFile;
   @override
@@ -6543,6 +6657,18 @@ class _VideoEditorScreenState extends State<VideoEditorScreen>
   double get pipScale => _pipScale;
   @override
   set pipScale(double value) => _pipScale = value;
+  @override
+  double get pipTrimStartSec => _pipTrimStartSec;
+  @override
+  set pipTrimStartSec(double value) => _pipTrimStartSec = value;
+  @override
+  double get pipTrimEndSec => _pipTrimEndSec;
+  @override
+  set pipTrimEndSec(double value) => _pipTrimEndSec = value;
+  @override
+  double get pipSpeed => _pipSpeed;
+  @override
+  set pipSpeed(double value) => _pipSpeed = value;
   @override
   double get pipStartSec => _pipStartSec;
   @override

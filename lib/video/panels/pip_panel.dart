@@ -53,6 +53,36 @@ class PipPanel extends StatelessWidget {
   List<Widget> extrasChildren(BuildContext context) {
     if (!host.fxPip) return const [];
     return [
+      // v1.30.0: PIP trim + speed (PipClipConfig). Trim end 0 =
+      // the full PIP video. Applied in the export as a guarded
+      // pre-pass before the overlay composite.
+      SectionTitle('PIP trim & speed'),
+      ProSlider(
+        label: 'Trim start (sec)',
+        value: host.pipTrimStartSec,
+        min: 0,
+        max: 30,
+        divisions: 60,
+        onChanged: (v) => host.update(() => host.pipTrimStartSec = v),
+      ),
+      ProSlider(
+        label: 'Trim end (sec, 0 = full video)',
+        value: host.pipTrimEndSec < 0 ? 0 : host.pipTrimEndSec,
+        min: 0,
+        max: 120,
+        divisions: 120,
+        onChanged: (v) => host.update(
+          () => host.pipTrimEndSec = v <= 0 ? -1 : v,
+        ),
+      ),
+      ProSlider(
+        label: 'Speed',
+        value: host.pipSpeed,
+        min: 0.25,
+        max: 4,
+        divisions: 15,
+        onChanged: (v) => host.update(() => host.pipSpeed = v),
+      ),
       SectionTitle('PIP style'),
       ProSlider(
         label: 'PIP opacity',

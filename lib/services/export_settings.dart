@@ -35,11 +35,13 @@
 ///     exception is the WAV header parse (`wavDurationSeconds`),
 ///     which reads only the first 8 KB.
 ///
-/// What is NOT here (honest): 2K / H.265. H.265 needs a device codec
-/// check (MediaCodec query) that cannot run on this VM and has no
-/// test seam yet — the encoder stays libx264 (H.264). 2K is a
-/// resolution the UI does not offer for the same reason: the three
-/// offered qualities are the three the pipeline is tested for.
+/// What is NOT here (honest): 2K. 2K is a resolution the UI does
+/// not offer: the three offered qualities are the three the
+/// pipeline is tested for. H.265 (v1.30.0) IS here now: the codec
+/// choice rides [ExportSettings.codec] and the export runs it
+/// through [HevcHardwareExporter], whose runtime probe gates it
+/// (Android MediaCodec; H.264 fallback when the device has no
+/// HEVC encoder).
 library;
 
 /// Hard limits for long projects / memory (Phase 9, §14).
@@ -69,6 +71,10 @@ class ExportSettings {
     this.videoBitrateKbps,
     this.audioBitrateKbps,
     this.aspect = '9:16',
+    // v1.30.0: video codec — 'h264' (default, libx264) or 'h265'
+    // (Android MediaCodec HEVC, hardware; H.264 fallback when the
+    // device has no HEVC encoder — see HevcHardwareExporter).
+    this.codec = 'h264',
   });
 
   /// 0 = 720p, 1 = 1080p, 2 = 4K (2160p). Same numbering as the
@@ -89,6 +95,15 @@ class ExportSettings {
 
   /// '9:16' (reel, default) | '16:9' | '1:1'.
   final String aspect;
+
+  /// Video codec: 'h264' | 'h265'. H.265 is hardware HEVC on
+  /// Android (MediaCodec) with automatic H.264 fallback.
+  final String codec;
+
+  /// HEVC target bitrate (kbps) per quality — the same ladder as
+  /// H.264 (HEVC at the same bitrate keeps equal-or-better
+  /// quality at ~half the file size on most phones).
+  static int hevcBitrateKbps(int quality) => defaultVideoBitrateKbps(quality);
 
   /// Default video bitrate (kbps) per quality — the standard
   /// YouTube-recommended ladder for H.264: 720p ~2.5 Mbps, 1080p
@@ -151,6 +166,9 @@ class ExportSettings {
     if (aspect != '9:16' && aspect != '16:9' && aspect != '1:1') {
       return 'Aspect 9:16, 16:9 ya 1:1 ho.';
     }
+    if (codec != 'h264' && codec != 'h265') {
+      return 'Codec must be H.264 or H.265.';
+    }
     return null;
   }
 
@@ -191,6 +209,7 @@ class ExportSettings {
     int? videoBitrateKbps,
     int? audioBitrateKbps,
     String? aspect,
+    String? codec,
   }) {
     return ExportSettings(
       quality: quality ?? this.quality,
@@ -198,6 +217,7 @@ class ExportSettings {
       videoBitrateKbps: videoBitrateKbps ?? this.videoBitrateKbps,
       audioBitrateKbps: audioBitrateKbps ?? this.audioBitrateKbps,
       aspect: aspect ?? this.aspect,
+      codec: codec ?? this.codec,
     );
   }
 }

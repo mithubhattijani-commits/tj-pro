@@ -47,6 +47,25 @@ const Map<String, (String, String)> kEngineInfo = {
     'Not used by any tool yet — pipeline not ported',
   ),
   'rnnoise_models': ('Noise Reduction (RNNoise)', 'Voice noise reduction'),
+  // v1.30.0 — free photo upgrades (downloadable packs, fetched
+  // once, then offline). Sizes are the exact pinned bytes from
+  // ModelPackService.packs.
+  'lama_outpaint_512': (
+    'AI Outpaint (LaMa)',
+    'Photo AI outpaint — grows the photo outward',
+  ),
+  'gfpgan_v14_int8': (
+    'Face Restore (GFPGAN v1.4)',
+    'Photo restore — sharpens blurry faces',
+  ),
+  'ddcolor_tiny_512': (
+    'Photo Colorize (DDColor)',
+    'Photo restore — colorizes black & white photos',
+  ),
+  'mobile_sam_vit_t': (
+    'Smart Select (MobileSAM)',
+    'Photo markup — tap an object to select it',
+  ),
 };
 
 /// Human size: 114538221 -> "109.2 MB", 299741 -> "292.7 KB".

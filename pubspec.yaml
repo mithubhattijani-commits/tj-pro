@@ -1,7 +1,7 @@
 name: tj_pro
 description: "Jaani Studio — free offline photo and video editor for Android."
 publish_to: 'none'
-version: 1.29.0+48
+version: 1.30.0+49
 
 environment:
   sdk: ^3.13.7
@@ -169,6 +169,25 @@ flutter:
     - assets/music/news_music_2.mp3
     - assets/music/news_music_3.mp3
     - assets/music/news_music_4.mp3
+  # Logo Maker text styles (v1.32.0): the three display faces the
+  # text-to-logo styles ask for — bundled so they render exactly
+  # as named on every phone, online or off. Before this, 'Georgia'
+  # and 'Courier New' are not Android fonts and 'Pacifico' was not
+  # bundled at all, so all three silently fell back to Roboto.
+  # All three are OFL-licensed Google Fonts (Pacifico, Arvo,
+  # Courier Prime). Total ~440 KB.
+  fonts:
+    - family: Pacifico
+      fonts:
+        - asset: assets/fonts/Pacifico-Regular.ttf
+    - family: Arvo
+      fonts:
+        - asset: assets/fonts/Arvo-Bold.ttf
+          weight: 700
+    - family: Courier Prime
+      fonts:
+        - asset: assets/fonts/CourierPrime-Bold.ttf
+          weight: 700
   # NO bundled Kasheeda font, NO bundled intro video — both are heavy
   # (12.6 MB TTF + 1.4 MB mp4) and are downloaded ON DEMAND instead
   # (see lib/services/asset_download_service.dart): the font loads via

@@ -7,6 +7,7 @@ library;
 
 import 'package:flutter/material.dart';
 import '../../services/fx_pack.dart';
+import '../effects_pack.dart';
 import '../video_editor_controller.dart';
 import '../widgets/panel_controls.dart';
 
@@ -32,13 +33,32 @@ class LegacyEffectsPanel extends StatelessWidget {
               (ShakeFx.medium, 'Medium', Icons.waves),
               (ShakeFx.strong, 'Strong', Icons.vibration),
             ])
-              iconChoiceItem(host, 
+              iconChoiceItem(host,
                 icon: e.$3,
                 label: e.$2,
                 selected: host.fxShake == e.$1,
                 onTap: () => host.update(() => host.fxShake = e.$1),
               ),
           ]),
+          const SizedBox(height: 8),
+          // v1.30.0: Video Effects Pack — 7 real FFmpeg effects
+          // with an intensity slider. It sits BELOW the shake
+          // controls in the same (single) section on purpose:
+          // the panel zone only builds ~1 viewport of children,
+          // so anything above the shake section would push it
+          // out of the tree (G2 Point #33 test). The preview
+          // uses the matching ColorFilter on the stage; the
+          // export applies the filter in the main pass
+          // (dreamGlow runs as a -filter_complex post-pass —
+          // see the export controller).
+          VideoEffectsSheet(
+            selectedEffect: host.videoEffect,
+            intensity: host.videoEffectIntensity,
+            onEffectSelected: (t) =>
+                host.update(() => host.videoEffect = t),
+            onIntensityChanged: (v) =>
+                host.update(() => host.videoEffectIntensity = v),
+          ),
           const SizedBox(height: 8),
         ];
   }

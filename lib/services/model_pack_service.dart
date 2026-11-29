@@ -177,6 +177,44 @@ class ModelPackService {
       // "rnnoise-nu model file version 1" verified.
       ModelPackFile('cb.rnnn', expectedBytes: 299741),
     ]),
+    // v1.30.0 — LaMa big-lama fp32 (Apache-2.0) — AI outpainting
+    // (photo_expand_engine.dart). File = smile-forge/big-lama-onnx
+    // `inpainter/inpainter.onnx`, verified live 2026-11-29:
+    // 208,851,664 bytes, onnx-checker clean, onnxruntime CPU run
+    // OK (inputs 'rgb'/'mask', output 'inpainted'). URL pinned
+    // to commit 4211d2c7 in AppConfig.modelPackUrls.
+    ModelPack('lama_outpaint_512', <ModelPackFile>[
+      ModelPackFile('lama_fp32.onnx', expectedBytes: 208851664),
+    ]),
+    // v1.30.0 — GFPGAN v1.4 INT8 (Apache-2.0, TencentARC) — face
+    // restore (restore_tool.dart). File = momoapps/optimix-models
+    // `gfpgan-v1.4-int8.onnx`, verified live 2026-11-29:
+    // 85,567,123 bytes, SHA-256 matches the model card, CPU run OK
+    // (input 'input' [1,3,512,512] -1..1). URL pinned to commit
+    // 10043244 in AppConfig.modelPackUrls.
+    ModelPack('gfpgan_v14_int8', <ModelPackFile>[
+      ModelPackFile('gfpgan_v1.4_int8.onnx', expectedBytes: 85567123),
+    ]),
+    // v1.30.0 — DDColor paper-tiny INT8 (Apache-2.0, DAMO) — old
+    // photo colorize (restore_tool.dart). File =
+    // momoapps/optimix-models `ddcolor-paper-tiny-int8.onnx`,
+    // verified live 2026-11-29: 56,619,279 bytes, SHA-256 matches
+    // the model card, CPU run OK (input 'input' [1,3,512,512]
+    // Lab-L grey, output 'output' [1,2,512,512] Lab ab — see
+    // restore_tool.dart). URL pinned to commit 10043244.
+    ModelPack('ddcolor_tiny_512', <ModelPackFile>[
+      ModelPackFile('ddcolor_tiny.onnx', expectedBytes: 56619279),
+    ]),
+    // v1.30.0 — MobileSAM ViT-T (upstream Apache-2.0) — tap-to-
+    // select markup (markup_tool.dart). Files = hkn1304/
+    // mobilesam-onnx, verified live 2026-11-29: encoder
+    // 28,016,162 bytes, decoder 16,500,644 bytes, CPU runs OK
+    // (encoder 'input_image', decoder float32 labels/size, one
+    // [1,1,H,W] logit mask). URLs pinned to commit 1e1d6267.
+    ModelPack('mobile_sam_vit_t', <ModelPackFile>[
+      ModelPackFile('mobile_sam_encoder.onnx', expectedBytes: 28016162),
+      ModelPackFile('mobile_sam_decoder.onnx', expectedBytes: 16500644),
+    ]),
   ];
 
   /// Registry lookup (null for an unknown pack id).

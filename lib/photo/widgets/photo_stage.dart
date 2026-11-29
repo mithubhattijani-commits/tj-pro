@@ -8,12 +8,48 @@ library;
 
 
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import '../markup_tool.dart';
 import '../photo_editor_controller.dart';
 import 'layer_widgets.dart';
 import 'photo_widgets.dart';
+
+/// v1.30.0: paints the markup annotations + SAM masks over the
+/// photo with the SAME renderer the export bake uses
+/// (MarkupRenderer.paintAll), so preview == export.
+class MarkupOverlayPainter extends CustomPainter {
+  final List<ui.Image> masks;
+  final List<MarkupAnnotation> annotations;
+  final MarkupAnnotation? draft;
+
+  const MarkupOverlayPainter({
+    required this.masks,
+    required this.annotations,
+    required this.draft,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final all = List<MarkupAnnotation>.of(annotations);
+    final MarkupAnnotation? d = draft;
+    if (d != null) all.add(d);
+    MarkupRenderer.paintAll(
+      canvas: canvas,
+      size: size,
+      samMasks: masks,
+      annotations: all,
+    );
+  }
+
+  @override
+  bool shouldRepaint(MarkupOverlayPainter oldDelegate) =>
+      oldDelegate.masks != masks ||
+      oldDelegate.annotations != annotations ||
+      oldDelegate.draft != draft;
+}
 
 class PhotoStage extends StatelessWidget {
   final PhotoEditorController host;
@@ -67,6 +103,24 @@ class PhotoStage extends StatelessWidget {
                           current: host.currentStroke,
                           mode: host.paintMode!,
                           doodleColor: host.doodleColor,
+                        ),
+                        size: size,
+                      ),
+                    ),
+                  ),
+                // v1.30.0: markup overlay (annotations + SAM masks
+                // + live drag draft) — same painter as the export
+                // bake, so preview == export.
+                if (host.markupAnnotations.isNotEmpty ||
+                    host.markupSamMasks.isNotEmpty ||
+                    host.markupDraft != null)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: CustomPaint(
+                        painter: MarkupOverlayPainter(
+                          masks: host.markupSamMasks,
+                          annotations: host.markupAnnotations,
+                          draft: host.markupDraft,
                         ),
                         size: size,
                       ),
