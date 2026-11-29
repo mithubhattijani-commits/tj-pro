@@ -24,12 +24,18 @@ jobs:
       # Shorebird (v1.32.0+): releases are built with Shorebird's Flutter
       # fork so later Dart fixes can ship as over-the-air patches.
       # Flutter 3.47.9 = same Dart 3.13.7 as the 3.47.8 the app ran on.
-      # flutter-version precaches 3.47.9 (README: set it so the cache
-      # holds it); the release commands below pin it again explicitly.
+      # NOTE: setup-shorebird@v1 has NO flutter-version input (its only
+      # valid inputs are cache + shorebird-version) — passing it only
+      # warns and installs nothing. The version MUST be installed by
+      # the explicit precache step below; without it, `shorebird flutter
+      # path --flutter-version 3.47.9` fails with exit 69 ("Flutter
+      # 3.47.9 is not installed"). The release commands below pin
+      # 3.47.9 again explicitly.
       - uses: shorebirdtech/setup-shorebird@v1
         with:
           cache: true
-          flutter-version: 3.47.9
+      - name: Precache Shorebird Flutter 3.47.9
+        run: shorebird flutter precache --flutter-version 3.47.9
       - name: Prepare Android local properties
         run: |
           # setup-shorebird puts only `shorebird` on PATH; the managed
