@@ -74,7 +74,16 @@ jobs:
             ls -lh android/app/tjpro.keystore
       - run:
           name: Build debug APK (keystore-signed, uncompressed)
-          command: flutter build apk --debug
+          command: |
+            # CircleCI "large" has 8 GB RAM, but android/gradle.properties allows
+            # Gradle -Xmx8G + 4G metaspace, so the OS OOM-killer kills the Gradle
+            # daemon mid-build (this job failed 232/232 runs). Cap the heap for
+            # this CI job only - the checkout is never committed, so local and
+            # GitHub Actions builds are unaffected.
+            sed -i 's|^org.gradle.jvmargs=.*|org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G -XX:ReservedCodeCacheSize=256m -XX:+HeapDumpOnOutOfMemoryError|' android/gradle.properties
+            echo 'kotlin.daemon.jvm.options=-Xmx1G' >> android/gradle.properties
+            grep -E '^(org.gradle.jvmargs|kotlin.daemon.jvm.options)' android/gradle.properties
+            flutter build apk --debug
           no_output_timeout: 30m
       - run:
           name: Verify APK
