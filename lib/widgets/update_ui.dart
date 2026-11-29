@@ -20,7 +20,9 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../services/first_run_prep_service.dart';
 import '../services/update_service.dart';
+import 'tools_prep_screen.dart';
 
 /// Formats a byte count as MB with one decimal, e.g. `12.4 MB`.
 String _mb(int bytes) =>
@@ -259,6 +261,101 @@ class UpdateProgressBar extends StatelessWidget {
       ),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: child,
+    );
+  }
+}
+
+/// Slim background-download indicator for the AI tools
+/// preparation (AUTO-DOWNLOAD 2026-11-29, staged for v1.31.0).
+///
+/// Bound to [FirstRunPrepService.backgroundRunning] /
+/// [FirstRunPrepService.backgroundProgress]: renders nothing when
+/// no background run is in flight, a thin progress strip while
+/// the models download. The app stays fully usable — the strip is
+/// dismissible (the download keeps running; reopen from Engines
+/// or from the next launch's banner), and tapping it opens the
+/// full "Preparing your tools" screen, which joins the same
+/// single-flight run. Same slim-bar pattern as
+/// [UpdateProgressBar] directly above it on Home.
+class ToolsPrepBanner extends StatefulWidget {
+  const ToolsPrepBanner({super.key, required this.kasheedaUrl});
+
+  final String kasheedaUrl;
+
+  @override
+  State<ToolsPrepBanner> createState() => _ToolsPrepBannerState();
+}
+
+class _ToolsPrepBannerState extends State<ToolsPrepBanner> {
+  bool _dismissed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: FirstRunPrepService.backgroundRunning,
+      builder: (context, running, _) {
+        if (!running || _dismissed) return const SizedBox.shrink();
+        return ValueListenableBuilder<PrepProgress?>(
+          valueListenable: FirstRunPrepService.backgroundProgress,
+          builder: (context, progress, _) {
+            final pct = ((progress?.overall ?? 0) * 100).round();
+            final label = progress?.label ?? 'Starting…';
+            return InkWell(
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        ToolsPrepScreen(kasheedaUrl: widget.kasheedaUrl),
+                  ),
+                );
+              },
+              child: Container(
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  color:
+                      Theme.of(context).colorScheme.surfaceContainerHighest,
+                  border: Border(
+                    bottom: BorderSide(
+                      color: Theme.of(context).dividerColor,
+                    ),
+                  ),
+                ),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Row(
+                  children: [
+                    const Icon(Icons.downloading, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'AI models downloading — $label, $pct%  •  '
+                            'tap for details',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          const SizedBox(height: 4),
+                          LinearProgressIndicator(
+                            value: progress?.overall,
+                            minHeight: 4,
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 18),
+                      tooltip: 'Hide (download continues)',
+                      onPressed: () => setState(() => _dismissed = true),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 }

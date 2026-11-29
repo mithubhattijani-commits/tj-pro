@@ -46,7 +46,6 @@ import 'widgets/help_whatsapp_button.dart';
 import 'widgets/hero_aspect.dart';
 import 'widgets/update_ui.dart';
 import 'widgets/engines_screen.dart';
-import 'widgets/tools_prep_screen.dart';
 
 /// Shared Remote Config instance: fetched once at startup; the home
 /// screen listens to [RemoteConfigService.notifier] so a fresh fetch
@@ -779,25 +778,28 @@ class _HomeScreenState extends State<HomeScreen> {
       // Build 7: recorded with its boundary tag (no banner).
       CrashGuard.captureHandled(e, s, source: 'home.update');
     }
-    // v1.17.0 (G5, Point #37d): one-time tools preparation —
-    // when any AI model/asset is missing on disk, offer the
-    // "Preparing your tools" screen ONCE per launch so no tool
-    // ever stalls on a download mid-use. Fail-soft: a prep
-    // problem must never disturb Home.
+    // v1.17.0 (G5, Point #37d) + AUTO-DOWNLOAD (2026-11-29,
+    // staged for v1.31.0, user requirement): when any AI model /
+    // asset is missing on disk, the preparation starts BY ITSELF
+    // in the background on first launch (and again after an app
+    // update adds new packs) — no screen to sit through, no tap,
+    // the app stays fully usable while the downloads run. Home
+    // shows a slim dismissible progress banner instead (see
+    // [_ToolsPrepBanner] under the header); the full screen is
+    // still one tap away from the banner or from Engines.
+    // The old code pushed the full-screen ToolsPrepScreen route
+    // here and waited for it — that is exactly the surprise
+    // mid-use download the user hit in News Studio, so it is
+    // gone. Fail-soft: a prep problem must never disturb Home.
     try {
       if (!FirstRunPrepService.offeredThisProcess && mounted) {
         FirstRunPrepService.offeredThisProcess = true;
         final kasheedaUrl = remoteConfigService.config.kasheedaFontUrl;
-        final complete = await FirstRunPrepService.isComplete(
-          kasheedaUrl: kasheedaUrl,
+        unawaited(
+          FirstRunPrepService.startBackgroundIfNeeded(
+            kasheedaUrl: kasheedaUrl,
+          ),
         );
-        if (!complete && mounted) {
-          await Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => ToolsPrepScreen(kasheedaUrl: kasheedaUrl),
-            ),
-          );
-        }
       }
     } catch (e, s) {
       CrashGuard.captureHandled(e, s, source: 'home.tools_prep');
@@ -1075,6 +1077,15 @@ class _HomeScreenState extends State<HomeScreen> {
             builder: (context, cfg, _) => _homeHeader(cfg),
           ),
           const UpdateProgressBar(),
+          // AUTO-DOWNLOAD (2026-11-29, staged for v1.31.0): the
+          // slim strip for the background AI-models download —
+          // dismissible, never blocking, tap opens the details.
+          ValueListenableBuilder<RemoteConfig>(
+            valueListenable: remoteConfigService.notifier,
+            builder: (context, cfg, _) => ToolsPrepBanner(
+              kasheedaUrl: cfg.kasheedaFontUrl,
+            ),
+          ),
           Expanded(
             child: _tabIndex == 1 && AppConfig.newsStudioEnabled
                 ? const NewsMakerScreen()

@@ -503,9 +503,11 @@ void main() {
       await openTool(tester, 'voice');
       // The voice rail sits below the text box + build button in
       // the panel's scroll view — scroll the panel down to it.
+      // (v1.31.0: the offline Device Voice button + note made the
+      // panel taller, so the drag is -260, not the old -160.)
       await tester.drag(
         find.byKey(const Key('makerPanel-voice')),
-        const Offset(0, -160),
+        const Offset(0, -260),
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));

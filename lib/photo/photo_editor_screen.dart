@@ -45,6 +45,7 @@ import 'photo_models.dart';
 import 'photo_editor_controller.dart';
 import 'restore_tool.dart';
 import 'panels/adjust_panel.dart';
+import 'panels/ai_image_panel.dart';
 import 'panels/background_panel.dart';
 import 'panels/canvas_panel.dart';
 import 'panels/crop_panel.dart';
@@ -71,6 +72,7 @@ import 'widgets/photo_stage.dart';
 import '../services/ai_service.dart';
 import '../services/ai_tool_charge.dart';
 import '../services/caption_styles.dart';
+import '../services/cf_ai_image_service.dart';
 import '../services/crash_guard.dart';
 import '../services/feature_gate.dart';
 import '../services/model_pack_service.dart';
@@ -227,6 +229,13 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
   // ---- Overlay (PIP / Sticker) state ----
   final List<OverlayData> _overlays = [];
   int _activeOverlay = -1;
+  // ---- v1.31.0 AI Image state ----
+  // Cloudflare Workers AI (FLUX text-to-image + SD img2img prompt
+  // edit) via CfAiImageService. Remaining free images today, from
+  // the worker's X-Quota-Remaining header — null until the first
+  // call, 0 after the 57/day limit is hit.
+  final _aiImageService = CfAiImageService();
+  int? _aiImageRemaining;
   // ---- Canvas / Expand / Frame state ----
   (String, int, int) _canvasRatio = ('Original', 0, 0);
   double _canvasZoom = 100; // % — photo scale inside the canvas
@@ -303,6 +312,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
     _discardSessionTemps(List<File>.of(_history));
     _textCtrl.dispose();
     _textFocus.dispose();
+    _aiImageService.dispose();
     super.dispose();
   }
 
@@ -1780,6 +1790,140 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
     _setStatus('Sticker applied — drag it on the preview.');
   }
 
+  /// v1.31.0: online AI-image runner — the same coin gate + kill
+  /// switch as [_runAi], but the status says online (generation
+  /// runs on the Cloudflare Worker, not on-device) and a 429 sets
+  /// the remaining quota to 0 so the panel shows the limit.
+  Future<bool> _runAiImage(String label, Future<void> Function() job) async {
+    final file = _workingFile;
+    if (file == null || _busy) return false;
+    if (FeatureGate.isKilled(KillableFeature.photoAi)) {
+      _fail(FeatureGate.killedMessage);
+      return false;
+    }
+    final outcome = await AiToolCharge.chargeWithConfirm(
+      context,
+      toolLabel: 'AI Image',
+      reason: AiToolCharge.reasonPhotoAi,
+    );
+    if (!mounted) return false;
+    switch (outcome) {
+      case AiChargeOutcome.ok:
+        break;
+      case AiChargeOutcome.cancelled:
+        return false;
+      case AiChargeOutcome.insufficient:
+        _fail(AiToolCharge.insufficientMessage);
+        return false;
+      case AiChargeOutcome.failed:
+        _fail('Charge failed — try again.');
+        return false;
+    }
+    setState(() {
+      _busy = true;
+      _status = '$label… (online)';
+    });
+    try {
+      await job();
+      _setStatus('$label done.');
+      return true;
+    } catch (e, s) {
+      CrashGuard.captureHandled(e, s, source: 'photo.ai-image');
+      if (e is CfAiQuotaException && mounted) {
+        setState(() => _aiImageRemaining = 0);
+      }
+      _fail('$label failed: $e');
+      return false;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// v1.31.0: text-to-image — the generated image becomes a
+  /// draggable overlay layer (the PIP path, composited at export).
+  /// With [cutoutSticker] the image is cut out with the HQ Cutout
+  /// (BiRefNet) pack first, via the same off-thread op the Cutout
+  /// tool uses, so it lands as a transparent sticker.
+  Future<void> _generateAiImage(
+    String prompt, {
+    bool cutoutSticker = false,
+  }) async {
+    final trimmed = prompt.trim();
+    if (trimmed.isEmpty) {
+      _fail('Write a prompt first.');
+      return;
+    }
+    await _runAiImage('Creating AI image', () async {
+      var bytes = await _aiImageService.generateTextToImage(trimmed);
+      if (mounted) {
+        setState(() => _aiImageRemaining = _aiImageService.remainingToday);
+      }
+      if (cutoutSticker) {
+        bool ready = false;
+        try {
+          ready = await ModelPackService.instance.isReady('birefnet_fp16');
+        } catch (_) {}
+        if (!ready) {
+          final ok = await _ensurePackWithDialog('birefnet_fp16');
+          if (!ok) {
+            throw Exception(
+              ModelPackService.describeFailure(
+                ModelPackService.instance.lastFailure,
+              ),
+            );
+          }
+        }
+        final cut = await runOnnxOpOffThread(
+          op: kOnnxOpMatteCutout,
+          packId: 'birefnet_fp16',
+          inputBytes: bytes,
+        );
+        if (cut == null) {
+          throw Exception('Background removal gave no result.');
+        }
+        bytes = cut;
+      }
+      final dir = await getTemporaryDirectory();
+      final file = File(
+        p.join(
+          dir.path,
+          'pve_ai_${DateTime.now().millisecondsSinceEpoch}.png',
+        ),
+      );
+      await file.writeAsBytes(bytes);
+      if (!mounted) return;
+      setState(() {
+        _overlays.add(OverlayData(path: file.path));
+        _activeOverlay = _overlays.length - 1;
+      });
+    });
+  }
+
+  /// v1.31.0: prompt-based photo edit ("make the sky sunset") —
+  /// the edited image replaces the working photo through the undo
+  /// history, exactly like the other destructive edits. The SD
+  /// img2img result is opaque; the export refreshes the
+  /// transparency flag from the file, so nothing is set here.
+  Future<void> _editPhotoWithAiPrompt(String prompt) async {
+    final file = _workingFile;
+    if (file == null || _busy) return;
+    final trimmed = prompt.trim();
+    if (trimmed.isEmpty) {
+      _fail('Write an edit prompt first.');
+      return;
+    }
+    await _runAiImage('Editing photo with AI', () async {
+      final bytes = await _aiImageService.editImageWithPrompt(
+        sourceImage: file,
+        editPrompt: trimmed,
+      );
+      if (mounted) {
+        setState(() => _aiImageRemaining = _aiImageService.remainingToday);
+      }
+      await _replaceWorkingBytes(bytes);
+    });
+  }
+
   Future<void> _export() async {
     // An un-applied classic Effect is preview-only; bake it first
     // so the export contains exactly what the preview shows
@@ -2409,6 +2553,8 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
         return PortraitPanel(this);
       case 'sticker':
         return StickerPanel(this);
+      case 'aiimage':
+        return AiImagePanel(this);
       case 'pip':
         return PipPanel(this);
       case 'remove':
@@ -2538,6 +2684,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
     ('background', 'Background', Icons.image),
     ('portrait', 'Portrait', Icons.face),
     ('sticker', 'Sticker', Icons.emoji_emotions),
+    ('aiimage', 'AI Image', Icons.image_search),
     ('text', 'Text', Icons.text_fields),
     ('pip', 'PIP', Icons.add),
     ('remove', 'Remove', Icons.auto_fix_off),
@@ -2833,6 +2980,19 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
 
   @override
   Future<void> addPipOverlay() => _addPipOverlay();
+
+  @override
+  Future<void> generateAiImage(String prompt, {bool cutoutSticker = false}) =>
+      _generateAiImage(prompt, cutoutSticker: cutoutSticker);
+
+  @override
+  Future<void> editPhotoWithAiPrompt(String prompt) =>
+      _editPhotoWithAiPrompt(prompt);
+
+  @override
+  String get aiImageQuotaText => _aiImageRemaining == null
+      ? 'Free AI images: 57/day (shared daily limit)'
+      : 'Free AI images left today: $_aiImageRemaining / 57';
 
   @override
   void addSticker(String glyph) => _addSticker(glyph);

@@ -61,6 +61,14 @@ class ReporterOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // CRASH FIX (2026-11-29): the photo is shown in a small rect
+    // (a corner element of the frame) — decode only that many
+    // pixels. The old code let Image.file decode the whole
+    // camera photo into GPU memory, so a 12 MP photo held ~48 MB
+    // for a ~200 px display, on every preview rebuild. The
+    // stored photo is capped at 2048 px at pick time; this caps
+    // the decode at the rect actually shown (device pixels).
+    final dpr = MediaQuery.devicePixelRatioOf(context);
     return Stack(
       children: [
         Positioned.fromRect(
@@ -80,6 +88,8 @@ class ReporterOverlay extends StatelessWidget {
                 child: Image.file(
                   File(photoPath),
                   fit: BoxFit.cover,
+                  cacheWidth: (photoRect.width * dpr).ceil(),
+                  cacheHeight: (photoRect.height * dpr).ceil(),
                   errorBuilder: (_, _, _) =>
                       const ColoredBox(color: Color(0xFF20202C)),
                 ),
@@ -137,13 +147,27 @@ Future<File?> renderReporterOverlayPng({
 }) async {
   try {
     final bytes = await File(photoPath).readAsBytes();
-    final codec = await ui.instantiateImageCodec(bytes);
+    // CRASH FIX (2026-11-29): decode only what the frame can
+    // show — the reporter rect is a small fraction of the frame,
+    // so the codec target is 2x its larger side. The old code
+    // decoded the whole camera photo at full resolution (a 12 MP
+    // decode is ~48 MB) for an element a few hundred px wide.
+    final photoRect = g.reporterPhotoRect;
+    final cap = (photoRect.width > photoRect.height
+            ? photoRect.width
+            : photoRect.height)
+        .ceil() *
+        2;
+    final codec = await ui.instantiateImageCodec(
+      bytes,
+      targetWidth: cap,
+      targetHeight: cap,
+    );
     final frame = await codec.getNextFrame();
     final photo = frame.image;
 
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
-    final photoRect = g.reporterPhotoRect;
     final plateRect = g.reporterPlateRect;
     final radius = ui.Radius.circular(8 * g.s);
 
@@ -266,17 +290,62 @@ Future<Directory> reporterDir() async {
 /// Copies a picked photo into [reporterDir] (picker cache paths
 /// can be cleaned by the OS; the project must own its file).
 /// Returns the copy's path, or null on failure.
+///
+/// CRASH FIX (2026-11-29, reporter move-path gap): the copy used
+/// to be the picked file byte-for-byte, so a 12 MP camera photo
+/// stayed full-res as [NewsProject.reporterPhotoPath] FOREVER —
+/// the preview decoded the whole 48 MB RGBA image for a ~200 px
+/// rect, every drag frame rebuilt that preview, and every later
+/// BG matte/export decoded it again. The v1.29.0 audit fix capped
+/// the photo INSIDE the BG isolate job only, so the move/up-down
+/// path was never covered: dragging the reporter while the
+/// BiRefNet model downloaded/inferred still spiked memory and
+/// the LMK killed the app. The stored photo is now capped at
+/// [kReporterBgMaxLongEdge] AT PICK TIME — the reporter is a
+/// small corner element of a 720/1080-wide frame, so 2048 px is
+/// far beyond anything the frame can show, and no path after
+/// this point ever sees a full-res reporter photo again.
 Future<String?> copyReporterPhoto(String sourcePath) async {
   try {
     final dir = await reporterDir();
     final ext = p.extension(sourcePath).toLowerCase();
+    final bytes = await File(sourcePath).readAsBytes();
+    final prepared = reporterPreparePhotoBytes(bytes, sourceExt: ext);
     final dest = p.join(
       dir.path,
       'reporter_${DateTime.now().millisecondsSinceEpoch}'
-      '${ext.isEmpty ? '.jpg' : ext}',
+      '${ext == '.png' ? '.png' : '.jpg'}',
     );
-    await File(sourcePath).copy(dest);
+    if (prepared != null) {
+      await File(dest).writeAsBytes(prepared);
+    } else {
+      // Undecodable by the image package (rare format): keep the
+      // old behaviour — a plain copy — instead of breaking the
+      // pick. The BG job and preview still fail soft on it.
+      await File(sourcePath).copy(dest);
+    }
     return dest;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Pure pick-time preparation: decodes [bytes] and returns the
+/// photo capped at [kReporterBgMaxLongEdge], encoded for storage
+/// (PNG when the source was a PNG, so any transparency survives;
+/// JPG quality 92 otherwise). Photos already within the cap are
+/// re-encoded unchanged in size. Returns null when the bytes do
+/// not decode — the caller falls back to a plain copy.
+Uint8List? reporterPreparePhotoBytes(
+  Uint8List bytes, {
+  String? sourceExt,
+}) {
+  try {
+    final decoded = img.decodeImage(bytes);
+    if (decoded == null) return null;
+    final photo = reporterDownscaleForMatte(decoded);
+    if (sourceExt == '.png') return img.encodePng(photo);
+    return img.encodeJpg(photo, quality: 92);
   } catch (_) {
     return null;
   }
@@ -407,6 +476,20 @@ img.Image reporterDownscaleForMatte(img.Image photo) {
   );
 }
 
+/// Decodes [bytes] and returns the photo capped at
+/// [kReporterBgMaxLongEdge]. A separate function (not inlined in
+/// the isolate job) so the full-res decode goes OUT OF SCOPE
+/// before the matte runs: the v1.29.0 fix downscaled in place,
+/// but the full-res `decoded` local stayed in scope for the
+/// whole job, so its ~48 MB buffer could not provably be
+/// reclaimed while the 109 MB model + matte buffers were live.
+/// Returns null when the bytes do not decode.
+img.Image? _decodeCappedPhoto(Uint8List bytes) {
+  final decoded = img.decodeImage(bytes);
+  if (decoded == null) return null;
+  return reporterDownscaleForMatte(decoded);
+}
+
 Uint8List? reporterBgIsolateJob(List<dynamic> args) {
   try {
     final photoBytes = args[0] as Uint8List;
@@ -414,12 +497,12 @@ Uint8List? reporterBgIsolateJob(List<dynamic> args) {
     final mode = args[2] as String;
     final colorArgb = args[3] as int;
     final bgBytes = args.length > 4 ? args[4] as Uint8List? : null;
-    final decoded = img.decodeImage(photoBytes);
-    if (decoded == null) return null;
-    // Work on the capped photo (see [kReporterBgMaxLongEdge]) —
-    // the full-res decode is dropped here so the GC can reclaim
-    // it before the matte runs.
-    final photo = reporterDownscaleForMatte(decoded);
+    // Capped at 2048 px here (defence in depth — photos picked
+    // after the pick-time fix are already capped); the full-res
+    // decode lives only inside [_decodeCappedPhoto] and is
+    // released before the matte runs.
+    final photo = _decodeCappedPhoto(photoBytes);
+    if (photo == null) return null;
     final matted = OnnxImageService.alphaMatteWithModelSync(
       model,
       isBiref: true,
@@ -436,7 +519,10 @@ Uint8List? reporterBgIsolateJob(List<dynamic> args) {
     }
     img.Image? bg;
     if (bgBytes != null) {
-      bg = img.decodeImage(bgBytes);
+      // The replacement background is composited at the cutout's
+      // size — cap its decode the same way instead of holding a
+      // second full-res image beside the cutout.
+      bg = _decodeCappedPhoto(bgBytes);
       if (bg == null) return null;
     }
     final out = reporterReplaceComposite(

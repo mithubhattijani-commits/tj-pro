@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'asset_download_service.dart';
@@ -76,6 +79,46 @@ class FirstRunPrepService {
   /// screen is offered at most once per app launch.
   static bool offeredThisProcess = false;
 
+  /// AUTO-DOWNLOAD (2026-11-29, user requirement — staged for
+  /// v1.31.0): ALL AI models must start downloading by
+  /// themselves in the BACKGROUND when the app is installed /
+  /// first launched, with no tap and no blocking screen. These
+  /// notifiers carry the background run's live state so Home can
+  /// show a slim, dismissible progress banner and the
+  /// ToolsPrepScreen / Engines screen can show the same run:
+  /// [backgroundRunning] is true while a background run is in
+  /// flight, [backgroundProgress] is its latest progress (null
+  /// before the first emission). The run itself is the same
+  /// single-flight [run] — a second caller joins it instead of
+  /// starting a second download pass.
+  static final ValueNotifier<PrepProgress?> backgroundProgress =
+      ValueNotifier<PrepProgress?>(null);
+  static final ValueNotifier<bool> backgroundRunning =
+      ValueNotifier<bool>(false);
+
+  /// Starts the background preparation once per process when
+  /// anything is missing — no screen, no tap, no blocking. Safe
+  /// to call on every launch: already-complete returns at once,
+  /// an in-flight run is joined (not restarted), and a failed
+  /// item simply stays missing for its tool's at-use retry.
+  /// Never throws. Callers must not await this on the launch
+  /// path — it runs for as long as the downloads take.
+  static Future<void> startBackgroundIfNeeded({
+    required String kasheedaUrl,
+  }) async {
+    try {
+      if (backgroundRunning.value) return;
+      if (_inFlight != null) return;
+      if (await isComplete(kasheedaUrl: kasheedaUrl)) return;
+      // run() is single-flight and drives backgroundRunning /
+      // backgroundProgress itself; this call just starts it and
+      // lets it run for as long as the downloads take.
+      unawaited(run(kasheedaUrl: kasheedaUrl));
+    } catch (_) {
+      // Background preparation must never disturb launch.
+    }
+  }
+
   /// The one run currently in flight, if any (v1.24.0,
   /// Point #38). A concurrent [run] call JOINS this future
   /// instead of racing a second pass — and instead of the old
@@ -97,6 +140,13 @@ class FirstRunPrepService {
     'fns_rain': 'Artistic style — Rain',
     'dfn3': 'Video denoise model',
     'rnnoise_models': 'Noise reduction model (RNNoise)',
+    // v1.30.0 — free photo upgrades (packs registered in
+    // ModelPackService; the prep list derives from the registry,
+    // so they join automatically — these labels only name them).
+    'lama_outpaint_512': 'AI outpaint model (LaMa)',
+    'gfpgan_v14_int8': 'Face restore model (GFPGAN)',
+    'ddcolor_tiny_512': 'Photo colorize model (DDColor)',
+    'mobile_sam_vit_t': 'Smart select model (MobileSAM)',
   };
 
   /// The full preparation list, derived from the registries.
@@ -265,14 +315,27 @@ class FirstRunPrepService {
   }) {
     final running = _inFlight;
     if (running != null) return running;
-    final future = _run(kasheedaUrl: kasheedaUrl, onProgress: onProgress);
+    // AUTO-DOWNLOAD (2026-11-29): every run — background or
+    // from the prep screen — reports to the shared notifiers, so
+    // Home's banner and the ToolsPrepScreen always show the same
+    // live progress of the same single-flight run.
+    backgroundRunning.value = true;
+    final future = _run(
+      kasheedaUrl: kasheedaUrl,
+      onProgress: (p) {
+        backgroundProgress.value = p;
+        onProgress?.call(p);
+      },
+    );
     _inFlight = future;
     future.then<void>(
       (_) {
         if (identical(_inFlight, future)) _inFlight = null;
+        backgroundRunning.value = false;
       },
       onError: (_) {
         if (identical(_inFlight, future)) _inFlight = null;
+        backgroundRunning.value = false;
       },
     );
     return future;

@@ -43,6 +43,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'gemini_voice_service.dart';
 import 'mp3_utils.dart';
+import 'offline_tts_service.dart';
 import 'tts_processing.dart';
 import 'wav_utils.dart';
 
@@ -780,6 +781,83 @@ class TtsStudioService {
       );
     } finally {
       await workDir.delete(recursive: true).catchError((_) => workDir);
+    }
+  }
+
+  // ---- Offline device voice (v1.31.0) ----
+
+  /// Offline English voiceover via the DEVICE system voice
+  /// ([OfflineTtsService] — flutter_tts, no download, no model
+  /// pack, no proxy calls, no coins). English only: Urdu stays on
+  /// Gemini TTS (online). Throws [StateError] when the phone has
+  /// no English voice data — the UI must show the friendly
+  /// install-a-voice message, not a generic error. Speed/pause
+  /// controls and music mix apply exactly like the device-voice
+  /// fallback above.
+  Future<TtsStudioResult> generateWithOfflineVoice(
+    String text, {
+    String? lang,
+    TtsControls controls = const TtsControls(),
+    bool music = false,
+    String format = 'wav',
+    double speed = 1.0,
+  }) async {
+    final clean = text.trim();
+    if (clean.isEmpty) {
+      throw Exception('Text is empty — write something first.');
+    }
+    final resolvedLang = lang ?? GeminiVoiceService.detectLang(clean);
+    if (resolvedLang == 'ur') {
+      throw StateError(
+        'Offline device voice is English only. '
+        'For Urdu, go online and use a Gemini voice.',
+      );
+    }
+    final tmp = await getTemporaryDirectory();
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final outFile = File(p.join(tmp.path, 'tts_offline_$stamp.wav'));
+    final offline = OfflineTtsService();
+    try {
+      await offline.synthesizeToWav(
+        text: clean,
+        outputWavPath: outFile.path,
+        speed: speed,
+      );
+      var outBytes = await outFile.readAsBytes();
+      if (!controls.isDefault) {
+        outBytes = applyTtsControls(outBytes, text: clean, controls: controls);
+      }
+      if (music) outBytes = mixWavWithMusic(outBytes);
+      var outExt = 'wav';
+      if (format == 'mp3') {
+        outBytes =
+            await convertAudioBytes(outBytes, fromExt: 'wav', toExt: 'mp3');
+        outExt = 'mp3';
+      }
+      // Persist in the Studio cache dir so history / download /
+      // share all have a file to point at.
+      String? filePath;
+      try {
+        final dir = await _cacheDir();
+        final file = File(
+          p.join(dir.path, 'offline_${DateTime.now().millisecondsSinceEpoch}.$outExt'),
+        );
+        await file.writeAsBytes(outBytes);
+        filePath = file.path;
+      } catch (_) {}
+      return TtsStudioResult(
+        bytes: outBytes,
+        ext: outExt,
+        cached: false,
+        usedDeviceFallback: true,
+        proxyRequests: 0,
+        filePath: filePath,
+      );
+    } finally {
+      offline.dispose();
+      try {
+        if (await outFile.exists()) await outFile.delete();
+      } catch (_) {}
     }
   }
 
