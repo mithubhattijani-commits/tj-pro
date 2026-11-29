@@ -1,9 +1,9 @@
 // Functional tests for the Gemini-generated Text/Shapes logo creators
 // (lib/logo/logo_text_shapes.dart) — check phase before any integration.
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tj_pro/logo/logo_text_shapes.dart';
 
@@ -166,8 +166,10 @@ void main() {
       noStroke.dispose();
     });
 
-    test('missing-font style (Retro Script / Pacifico) still renders',
+    test('bundled-font style (Retro Script / Pacifico) renders',
         () async {
+      // v1.32.0: Pacifico is bundled in assets/fonts, so the
+      // style renders in its own face instead of falling back.
       final retro =
           kLogoTextStyles.firstWhere((s) => s.id == 'retro_script');
       final img = await renderLogoText(
@@ -178,6 +180,38 @@ void main() {
       final px = await _rgba(img);
       expect(_countColored(px), greaterThan(200));
       img.dispose();
+    });
+
+    test('bundled logo fonts are loadable from assets', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      for (final asset in <String>[
+        'assets/fonts/Pacifico-Regular.ttf',
+        'assets/fonts/Arvo-Bold.ttf',
+        'assets/fonts/CourierPrime-Bold.ttf',
+      ]) {
+        final data = await rootBundle.load(asset);
+        expect(data.lengthInBytes, greaterThan(1000));
+      }
+    });
+  });
+
+  group('renderLogoIcon — pixel proof per icon (v1.32.0)', () {
+    test('every icon: renders with sane coverage', () async {
+      const size = 256;
+      for (final def in kLogoIcons) {
+        final img = await renderLogoIcon(
+          icon: def.icon,
+          color: const Color(0xFFFFD34D),
+          size: size,
+        );
+        final px = await _rgba(img);
+        expect(
+          _countColored(px),
+          greaterThan(200),
+          reason: 'icon ${def.id} renders almost nothing',
+        );
+        img.dispose();
+      }
     });
   });
 

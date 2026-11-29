@@ -404,8 +404,37 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// The ONE height of the lower zone under the preview (P0-4):
   /// the panel host and the timeline state share it, so the
   /// preview's size can never depend on which state is showing.
-  double get _lowerZoneHeight =>
-      MediaQuery.of(context).size.height < 700 ? 212 : 272;
+  ///
+  /// Keyboard fix (v1.32.0): the zone used to keep its full
+  /// height while the keyboard shrank the body — the Maker's
+  /// outer Column then overflowed (the preview flexes to 0, but
+  /// the fixed chrome + zone is ~452 px) and the framework
+  /// raised a RenderFlex overflow that CrashGuard surfaced as
+  /// "Something went wrong". With the keyboard open the zone
+  /// now shrinks to whatever fits, so the Column can never
+  /// overflow; the panel scrolls internally, so every field
+  /// stays reachable. Keyboard closed: exactly the old heights.
+  double get _lowerZoneHeight {
+    final mq = MediaQuery.of(context);
+    final base = mq.size.height < 700 ? 212.0 : 272.0;
+    final keyboard = mq.viewInsets.bottom;
+    if (keyboard <= 0) return base;
+    // Fixed chrome around the zone while the keyboard is open:
+    // project bar 56 + tool/sub bar 76 + 1 for the bottom
+    // container's top border = 133. All explicit, so this is
+    // exact at any text scale — the Format row is hidden while
+    // typing (its height is text-scale dependent: 56 px at 1.0x,
+    // 89 px at 1.3x), so it cannot be part of a fixed allowance.
+    const fixedChrome = 133.0;
+    final bodyH =
+        mq.size.height - keyboard - mq.padding.top - mq.padding.bottom;
+    final fits = bodyH - fixedChrome;
+    if (fits >= base) return base;
+    // Shrink to what fits (never below 0): the preview is
+    // already 0 here and the panel scrolls, so a short zone is
+    // cramped but never an overflow.
+    return fits.clamp(0.0, base);
+  }
 
   void _onTransportController(VideoPlayerController? controller) {
     if (identical(controller, _transportController)) return;
@@ -4416,42 +4445,51 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         // writes the project's aspect — canvas, ticker, ribbons,
         // captions and guides all follow it — and the export
         // screen starts from the same aspect.
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-          child: Row(
-            children: [
-              const Text(
-                'Format',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: Color(0xFFAEB4BD),
+        //
+        // Keyboard fix (v1.32.0): the row is hidden while the
+        // keyboard is open. Its height is text-scale dependent
+        // (measured 56 px at 1.0x, 89 px at 1.3x as the labels
+        // wrap), so no fixed chrome allowance can cover it — and
+        // with it visible the Column overflowed by 33 px on the
+        // user's phone. While typing it is irrelevant anyway; it
+        // returns the moment the keyboard closes.
+        if (MediaQuery.of(context).viewInsets.bottom <= 0)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: Row(
+              children: [
+                const Text(
+                  'Format',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFAEB4BD),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              // Expanded (fix 2026-11-29): without it the button
-              // takes its intrinsic width and overflows the row by
-              // ~155 px on a 393 px phone — the G4 tests caught it,
-              // and a real phone clips the same way. showSelectedIcon
-              // off: the check icon only eats segment width.
-              Expanded(
-                child: SegmentedButton<String>(
-                  key: const Key('makerAspectSelector'),
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(value: '9:16', label: Text('9:16 Reel')),
-                    ButtonSegment(
-                      value: '16:9',
-                      label: Text('16:9 Landscape'),
-                    ),
-                  ],
-                  selected: {project.aspect},
-                  onSelectionChanged: (s) => _setMakerAspect(s.first),
+                const SizedBox(width: 8),
+                // Expanded (fix 2026-11-29): without it the button
+                // takes its intrinsic width and overflows the row by
+                // ~155 px on a 393 px phone — the G4 tests caught it,
+                // and a real phone clips the same way. showSelectedIcon
+                // off: the check icon only eats segment width.
+                Expanded(
+                  child: SegmentedButton<String>(
+                    key: const Key('makerAspectSelector'),
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(value: '9:16', label: Text('9:16 Reel')),
+                      ButtonSegment(
+                        value: '16:9',
+                        label: Text('16:9 Landscape'),
+                      ),
+                    ],
+                    selected: {project.aspect},
+                    onSelectionChanged: (s) => _setMakerAspect(s.first),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
         Expanded(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
@@ -8857,6 +8895,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       onLogoImageChanged: (newImage) {
         unawaited(_applyLogoMakerImage(preset, newImage));
       },
+      onPartsSave: (parts, scene, masterFile) {
+        unawaited(_saveImportedLogoParts(parts, scene, masterFile));
+      },
     );
     if (!mounted) return;
     setState(() {});
@@ -8908,6 +8949,48 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     } catch (e) {
       if (!mounted) return;
       _showMessage('The new logo was not placed: $e');
+    }
+  }
+
+  /// 3D Logo Import (v1.32.0): the maker hands back an
+  /// imported logo's parts, their scene and the keyed master
+  /// file. The master is persisted into news_logos (the same
+  /// naming as [_applyLogoMakerImage]), the parts are put on
+  /// the preset, and the EXISTING paid parts-save flow
+  /// ([_saveLogoParts] — same price, same 7-day validity)
+  /// runs unchanged. No pricing is touched here.
+  Future<void> _saveImportedLogoParts(
+    List<LogoPart> parts,
+    LogoPartsScene scene,
+    File masterFile,
+  ) async {
+    final preset = _preset;
+    if (preset == null || parts.isEmpty) return;
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      final dir = Directory(p.join(docs.path, 'news_logos'));
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final dest = p.join(
+        dir.path,
+        'logo_${DateTime.now().millisecondsSinceEpoch}.png',
+      );
+      await masterFile.copy(dest);
+      // The parts' source must be the persisted file (the
+      // temp master can be cleared by the OS).
+      final persisted = [
+        for (final part in parts) part.copyWith(sourcePath: dest),
+      ];
+      preset.logoPath = dest;
+      preset.logoMediaKind = 'image';
+      preset.logoParts = persisted;
+      preset.logoPartsScene = scene;
+      preset.logoPartsSourcePath = dest;
+      await persistPresetChange(preset);
+      if (!mounted) return;
+      setState(() {});
+      await _saveLogoParts();
+    } catch (e) {
+      _showMessage('The imported logo was not saved: $e');
     }
   }
 

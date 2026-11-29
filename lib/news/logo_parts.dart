@@ -314,12 +314,14 @@ class LogoPart {
     this.pulseOn = false,
     double pulseStrength = 0.5,
     String easing = kLogoEasingSmooth,
+    double angleOffsetDeg = 0,
   })  : speedSec = snapLogoPartSpeed(speedSec),
         rotationStyle = normalizeLogoPartStyle(rotationStyle),
         motionMode = normalizeLogoPartMotion(motionMode),
         swingDeg = swingDeg.clamp(5, 80).toDouble(),
         pulseStrength = pulseStrength.clamp(0, 1).toDouble(),
-        easing = normalizeLogoEasing(easing);
+        easing = normalizeLogoEasing(easing),
+        angleOffsetDeg = angleOffsetDeg.clamp(-180, 180).toDouble();
 
   final String id;
   String name;
@@ -379,6 +381,14 @@ class LogoPart {
   /// is never eased.
   String easing;
 
+  /// Fixed rotation of the part, in degrees (-180..180,
+  /// default 0). This is the part's own tilt — the angle the
+  /// user sets by hand (e.g. tilt a badge 15°) — and it is
+  /// ADDED to the animated rotation, so a tilted part still
+  /// spins around its own centre exactly as the preview
+  /// shows. The 3D Logo Import panel sets this per part.
+  double angleOffsetDeg;
+
   /// The pivot — the box's centre plus the user's offset.
   double get centreX => box.centreX + pivotDx;
   double get centreY => box.centreY + pivotDy;
@@ -403,6 +413,7 @@ class LogoPart {
         'pulseOn': pulseOn,
         'pulseStrength': pulseStrength,
         'easing': easing,
+        'angleOffsetDeg': angleOffsetDeg,
       };
 
   factory LogoPart.fromJson(Map<String, dynamic> j) => LogoPart(
@@ -427,10 +438,15 @@ class LogoPart {
         // Build 3 field — Build 1/2 saves do not carry it,
         // so it lands on 'smooth' (their exact motion).
         easing: j['easing'] as String? ?? kLogoEasingSmooth,
+        // 3D Logo Import field — older saves do not carry
+        // it, so it lands on 0 (no tilt, their exact look).
+        angleOffsetDeg:
+            (j['angleOffsetDeg'] as num?)?.toDouble() ?? 0,
       );
 
   LogoPart copyWith({
     String? name,
+    String? sourcePath,
     LogoBox? box,
     bool? rotate,
     String? direction,
@@ -444,11 +460,12 @@ class LogoPart {
     bool? pulseOn,
     double? pulseStrength,
     String? easing,
+    double? angleOffsetDeg,
   }) =>
       LogoPart(
         id: id,
         name: name ?? this.name,
-        sourcePath: sourcePath,
+        sourcePath: sourcePath ?? this.sourcePath,
         box: box ?? this.box,
         rotate: rotate ?? this.rotate,
         direction: direction ?? this.direction,
@@ -462,6 +479,7 @@ class LogoPart {
         pulseOn: pulseOn ?? this.pulseOn,
         pulseStrength: pulseStrength ?? this.pulseStrength,
         easing: easing ?? this.easing,
+        angleOffsetDeg: angleOffsetDeg ?? this.angleOffsetDeg,
       );
 }
 
@@ -799,7 +817,8 @@ String logoPartsVariantKey({
       '${part.box.w},${part.box.h}:${part.rotate ? 1 : 0}:${part.direction}'
       ':${part.speedSec}:${part.rotationStyle}:${part.delaySec}'
       ':${part.pivotDx},${part.pivotDy}:${part.motionMode}:${part.swingDeg}'
-      ':${part.pulseOn ? 1 : 0}:${part.pulseStrength}:${part.easing}',
+      ':${part.pulseOn ? 1 : 0}:${part.pulseStrength}:${part.easing}'
+      ':${part.angleOffsetDeg}',
     );
   }
   if (scene != null) {

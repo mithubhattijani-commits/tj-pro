@@ -133,7 +133,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('About shows the stored diagnostic, copyable',
+    testWidgets('About shows version, developer and Help, never diagnostics',
         (tester) async {
       SharedPreferences.setMockInitialValues({
         CrashGuard.diagnosticsPrefsKey:
@@ -151,17 +151,33 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      expect(find.text('Diagnostics — last error'), findsOneWidget);
-      final shown = tester
-          .widgetList<SelectableText>(find.byType(SelectableText))
-          .map((w) => w.data ?? '')
-          .join('\n');
-      expect(shown, contains('Null check operator used on a null value'));
-      expect(find.text('Copy'), findsOneWidget);
+      // v1.32.0 (user order 2026-11-29): About is version +
+      // developer + Help only. The stored error must NOT surface
+      // here even though one is recorded.
+      final dialog = find.byType(AlertDialog);
+      expect(find.text('Diagnostics — last error'), findsNothing);
+      expect(find.text('No error recorded yet.'), findsNothing);
+      expect(find.text('Copy'), findsNothing);
+      expect(find.text('Report bhejo'), findsNothing);
+      expect(
+        find.descendant(
+          of: dialog,
+          matching: find.text('Developed By Jaani Bhatti'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('Help')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('03090808180')),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('About says so when no error was ever recorded',
+    testWidgets('About opens with developer and Help, no error recorded',
         (tester) async {
       SharedPreferences.setMockInitialValues({});
       await tester.pumpWidget(const PhotoVideoEditorApp());
@@ -176,9 +192,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       expect(
-        find.text('No error recorded yet.'),
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Developed By Jaani Bhatti'),
+        ),
         findsOneWidget,
       );
+      expect(find.text('No error recorded yet.'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });

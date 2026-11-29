@@ -185,6 +185,25 @@ void main() {
       expect(logoMakerExportSettings(preset), isNull);
     });
 
+    test('explicitly saved defaults → the settings steer the export', () {
+      // v1.32.0 (makerExplicit): Save marks the settings as
+      // deliberate, so a default Gold Spin look the user
+      // deliberately saved is no longer silently replaced.
+      const saved = LogoMakerSettings(makerExplicit: true);
+      final preset = ChannelPreset.nigraanTv();
+      preset.logoMakerSettingsJson = jsonEncode(saved.toJson());
+      expect(logoMakerExportSettings(preset), saved);
+    });
+
+    test('makerExplicit survives a JSON round-trip', () {
+      const saved = LogoMakerSettings(makerExplicit: true);
+      final decoded = LogoMakerSettings.fromJson(
+        jsonDecode(jsonEncode(saved.toJson())) as Map<String, dynamic>,
+      );
+      expect(decoded.makerExplicit, isTrue);
+      expect(decoded, saved);
+    });
+
     test('one changed field → the settings steer the export', () {
       const custom = LogoMakerSettings(depth: 30, materialId: 'chrome');
       final preset = ChannelPreset.nigraanTv();
@@ -215,10 +234,12 @@ void main() {
       );
     });
 
-    test('speed 0.5 clamps to 240 frames (20 s loop cap)', () {
+    test('speed 0.5 → 288 frames (24 s full revolution)', () {
+      // v1.32.0: the loop cap was raised 240 → 288 so the
+      // slowest speed spins exactly as the preview shows.
       expect(
         logoMakerExportFrameCount(const LogoMakerSettings(spinSpeed: 0.5)),
-        240,
+        288,
       );
     });
   });

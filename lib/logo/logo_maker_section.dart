@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -8,8 +9,12 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../news/logo_parts.dart';
 import '../services/logo_clip_export_service.dart';
+import '../services/pricing_service.dart';
 import '../widgets/tool_guide.dart';
+import 'logo_3d_import.dart';
+import 'logo_3d_parts_panel.dart';
 import 'logo_clip.dart';
 import 'logo_lighting_camera.dart';
 import 'logo_lighting_pass.dart';
@@ -48,6 +53,7 @@ class LogoMakerSettings {
     this.backdropId = 'midnight_studio',
     this.backdropGlow = 0.6,
     this.lightingCamera = LogoLightingCameraSettings.defaults,
+    this.makerExplicit = false,
   });
 
   final String presetId;
@@ -82,6 +88,19 @@ class LogoMakerSettings {
   /// pass never executes), which the parity tests pin.
   final LogoLightingCameraSettings lightingCamera;
 
+  /// v1.32.0: true ONLY when the user tapped Save inside the
+  /// maker with exactly these settings. It is NOT a look — it
+  /// records intent: "use this look in the export, even when
+  /// it happens to equal the defaults". The export gate
+  /// ([logoMakerExportSettings]) treats an explicitly saved
+  /// payload as authoritative, so the default Gold Spin look
+  /// a user deliberately saved is no longer silently swapped
+  /// for the historic logo. Set only by the Save action (both
+  /// Save buttons); every other path (sliders, presets, the
+  /// auto-persist on change) carries the existing value, and
+  /// payloads saved before this field existed load as false.
+  final bool makerExplicit;
+
   LogoMakerSettings copyWith({
     String? presetId,
     String? materialId,
@@ -98,6 +117,7 @@ class LogoMakerSettings {
     String? backdropId,
     double? backdropGlow,
     LogoLightingCameraSettings? lightingCamera,
+    bool? makerExplicit,
   }) {
     return LogoMakerSettings(
       presetId: presetId ?? this.presetId,
@@ -115,6 +135,7 @@ class LogoMakerSettings {
       backdropId: backdropId ?? this.backdropId,
       backdropGlow: backdropGlow ?? this.backdropGlow,
       lightingCamera: lightingCamera ?? this.lightingCamera,
+      makerExplicit: makerExplicit ?? this.makerExplicit,
     );
   }
 
@@ -135,6 +156,7 @@ class LogoMakerSettings {
       'backdropId': backdropId,
       'backdropGlow': backdropGlow,
       'lightingCamera': lightingCamera.toJson(),
+      'makerExplicit': makerExplicit,
     };
   }
 
@@ -183,6 +205,9 @@ class LogoMakerSettings {
       // nested fromJson never throws, on any input).
       lightingCamera:
           LogoLightingCameraSettings.fromJson(json['lightingCamera']),
+      // v1.32.0 field — payloads saved before it existed carry
+      // no such key and load as false (not explicitly saved).
+      makerExplicit: (json['makerExplicit'] as bool?) ?? false,
     );
   }
 
@@ -204,7 +229,8 @@ class LogoMakerSettings {
         other.revealStyleId == revealStyleId &&
         other.backdropId == backdropId &&
         other.backdropGlow == backdropGlow &&
-        other.lightingCamera == lightingCamera;
+        other.lightingCamera == lightingCamera &&
+        other.makerExplicit == makerExplicit;
   }
 
   @override
@@ -224,6 +250,7 @@ class LogoMakerSettings {
         backdropId,
         backdropGlow,
         lightingCamera,
+        makerExplicit,
       );
 }
 
@@ -840,7 +867,7 @@ enum _DockTool {
 
 /// Which view the Logo panel shows: the source menu, the
 /// text creator, or the shapes picker.
-enum _LogoSourceView { menu, text, shapes }
+enum _LogoSourceView { menu, text, shapes, icons, import3d }
 
 class _MaterialOption {
   const _MaterialOption(this.id, this.label);
@@ -867,6 +894,10 @@ const List<_MaterialOption> _kMaterialOptions = <_MaterialOption>[
 /// wired to pop the route; [onLogoImageChanged] fires when the
 /// user creates a new logo from text or a shape inside the
 /// section, so the host can persist it as the channel logo.
+/// [onPartsSave] fires when the user saves an imported 3D
+/// logo as a template — the host runs its existing paid
+/// parts-save flow (price/validity unchanged) with the parts,
+/// their scene and the keyed master file.
 Future<void> pushLogoMakerSection(
   BuildContext context, {
   required ui.Image logoImage,
@@ -874,6 +905,11 @@ Future<void> pushLogoMakerSection(
   required void Function(LogoMakerSettings) onSettingsChanged,
   required void Function(LogoMakerSettings) onSave,
   void Function(ui.Image)? onLogoImageChanged,
+  void Function(
+    List<LogoPart> parts,
+    LogoPartsScene scene,
+    File masterFile,
+  )? onPartsSave,
 }) {
   return Navigator.of(context).push<void>(
     MaterialPageRoute<void>(
@@ -884,6 +920,7 @@ Future<void> pushLogoMakerSection(
         onSave: onSave,
         onClose: () => Navigator.of(routeContext).pop(),
         onLogoImageChanged: onLogoImageChanged,
+        onPartsSave: onPartsSave,
       ),
     ),
   );
@@ -899,6 +936,7 @@ class LogoMakerSection extends StatefulWidget {
     required this.onSave,
     required this.onClose,
     this.onLogoImageChanged,
+    this.onPartsSave,
   });
 
   final ui.Image logoImage;
@@ -912,6 +950,17 @@ class LogoMakerSection extends StatefulWidget {
   /// the section keeps showing the new image as its current
   /// logo either way.
   final void Function(ui.Image)? onLogoImageChanged;
+
+  /// Fires when the user saves an imported 3D logo as a
+  /// template. The host runs its existing paid parts-save
+  /// flow with the parts, their scene and the keyed master
+  /// file. Null = the maker is used standalone, and the
+  /// save button is disabled.
+  final void Function(
+    List<LogoPart> parts,
+    LogoPartsScene scene,
+    File masterFile,
+  )? onPartsSave;
 
   @override
   State<LogoMakerSection> createState() => _LogoMakerSectionState();
@@ -941,10 +990,43 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
   String _sourceLabel = 'Current logo';
   _LogoSourceView _sourceView = _LogoSourceView.menu;
 
+  /// v1.32.0 (3D Logo Import): the imported logo's parts.
+  /// Non-null while an imported logo is active — the big
+  /// preview then shows the parts animation (instead of the
+  /// depth-styled logo) and the Logo tab shows the compact
+  /// parts panel. Adopting a text/shape/icon logo clears
+  /// these (back to depth mode); the imported master image
+  /// itself stays as the channel logo.
+  List<LogoPart>? _importedParts;
+  List<Logo3dDetectedPart> _importedDetected = const [];
+  LogoPartsScene _importedScene = LogoPartsScene();
+  File? _importedMasterFile;
+  String? _importedPickedPath;
+  Logo3dSetupChoice _importSetupChoice = Logo3dSetupChoice.defaults;
+  bool _importBusy = false;
+  String? _importStatus;
+
+  /// The 12 s parts loop (the same seamless loop the parts
+  /// export frames use — preview ≡ export by construction).
+  late AnimationController _partsLoopController;
+
   /// G3: the depth painter's static renders, rebuilt only when
   /// the image, settings or preview size change.
   final LogoDepthImageCache _depthCache = LogoDepthImageCache();
   bool _staticScheduled = false;
+
+  /// v1.32.0: undo/redo for settings changes. [_history] holds
+  /// every recorded state (index 0 = the settings the section
+  /// opened with); [_historyIndex] points at the current one.
+  /// Discrete changes (preset, chip, toggle) always record;
+  /// slider drags record at most once per 500 ms, so one drag
+  /// is one undo step instead of one per tick. Cap 50.
+  final List<LogoMakerSettings> _history = <LogoMakerSettings>[];
+  int _historyIndex = -1;
+  DateTime _lastHistoryPush = DateTime.fromMillisecondsSinceEpoch(0);
+
+  bool get _canUndo => _historyIndex > 0;
+  bool get _canRedo => _historyIndex >= 0 && _historyIndex < _history.length - 1;
 
   /// v1.25.0 (G2): the lighting/camera pass works on an image,
   /// so while the lighting settings are non-neutral the main
@@ -975,6 +1057,10 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
   bool _clipOpen = false;
   late LogoClipSettings _clipSettings;
 
+  /// v1.32.0: standalone styled-PNG export state (Save panel).
+  bool _pngExporting = false;
+  String? _pngStatus;
+
   /// The styled logo rendered ONCE at clip-open, square — the
   /// one image the clip preview animates and the export
   /// encodes (the reveal painter does the fitting into each
@@ -989,6 +1075,8 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
   void initState() {
     super.initState();
     _settings = widget.initialSettings ?? const LogoMakerSettings();
+    _history.add(_settings);
+    _historyIndex = 0;
     _clipSettings = _seedClipSettings(_settings);
     _currentImage = widget.logoImage;
     _spinController = AnimationController(
@@ -1002,6 +1090,10 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
       vsync: this,
       duration: Duration(milliseconds: _revealStyle.durationMs),
     );
+    _partsLoopController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 12),
+    )..repeat();
   }
 
   @override
@@ -1018,6 +1110,7 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
     }
     _revealController.dispose();
     _spinController.dispose();
+    _partsLoopController.dispose();
     super.dispose();
   }
 
@@ -1061,7 +1154,8 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
   /// its own duration. '' (the None chip) stops the reveal —
   /// the preview holds the settled logo over the backdrop.
   void _selectRevealStyle(String styleId) {
-    _updateSettings(_settings.copyWith(revealStyleId: styleId));
+    _updateSettings(_settings.copyWith(revealStyleId: styleId),
+        discrete: true);
     if (styleId.isEmpty) {
       _revealController.stop();
     } else {
@@ -1083,6 +1177,9 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
   /// A logo created from text or a shape becomes the section's
   /// current logo AND is reported to the host, which persists
   /// it as the channel logo (News Studio's logo file).
+  /// Adopting a fresh logo also clears an imported 3D logo's
+  /// parts (back to depth mode — the parts belong to the
+  /// imported logo, not to this one).
   void _adoptNewLogo(ui.Image image, String label) {
     final ui.Image old = _currentImage;
     final bool ownedOld = _ownsCurrentImage;
@@ -1091,11 +1188,167 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
       _ownsCurrentImage = true;
       _sourceLabel = label;
       _sourceView = _LogoSourceView.menu;
+      _importedParts = null;
+      _importedDetected = const [];
+      _importedMasterFile = null;
+      _importedPickedPath = null;
     });
     if (ownedOld && !identical(old, image)) {
       old.dispose();
     }
     widget.onLogoImageChanged?.call(image);
+  }
+
+  void _showSectionMessage(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  /// 3D LOGO IMPORT (v1.32.0): pick → background removal →
+  /// generic part detection → ASK the user how to set it up
+  /// → the compact parts panel. The keyed master is adopted
+  /// as the channel logo right away (like a text/shape/icon
+  /// logo); the parts live on top of it.
+  Future<void> _import3dLogo() async {
+    setState(() {
+      _importBusy = true;
+      _importStatus = 'Picking a logo…';
+    });
+    try {
+      final result = await Logo3dImport.pickAndImport(
+        onStage: (stage) {
+          if (mounted) setState(() => _importStatus = stage);
+        },
+      );
+      if (!mounted) return;
+      setState(() => _importBusy = false);
+      if (result == null) return; // picker cancelled
+      _adoptNewLogo(result.masterImage, 'Imported 3D logo');
+      if (result.parts.isEmpty) {
+        _showSectionMessage(
+          'No parts could be detected — the logo is placed '
+          'as-is. Try a logo with clearer separate elements.',
+        );
+        return;
+      }
+      // ASK FIRST: how does the user want this logo set up?
+      // Skipping the question uses the defaults (spin all,
+      // clockwise) — everything is still changeable per part
+      // in the panel afterwards.
+      final choice = await showDialog<Logo3dSetupChoice>(
+        context: context,
+        builder: (dialogContext) => Logo3dSetupPrompt(
+          detected: result.detected,
+          backgroundNote: result.backgroundNote,
+        ),
+      );
+      if (!mounted) return;
+      final parts = applySetupChoice(
+        result.parts,
+        choice ?? Logo3dSetupChoice.defaults,
+      );
+      setState(() {
+        _importedParts = parts;
+        _importedDetected = result.detected;
+        _importedScene = LogoPartsScene();
+        _importedMasterFile = result.masterFile;
+        _importedPickedPath = result.pickedPath;
+        _importSetupChoice = choice ?? Logo3dSetupChoice.defaults;
+        _sourceView = _LogoSourceView.import3d;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _importBusy = false);
+      _showSectionMessage('Import failed: $e');
+    }
+  }
+
+  /// "More" / "Fewer" parts: re-detect the imported logo
+  /// with a different peak share. The user's setup choice
+  /// (which parts spin, which way) is re-applied to the
+  /// fresh parts; per-part tweaks reset (the note says so).
+  Future<void> _redetectParts(double minPeakShare) async {
+    final pickedPath = _importedPickedPath;
+    final masterFile = _importedMasterFile;
+    if (pickedPath == null || masterFile == null) return;
+    setState(() => _importBusy = true);
+    try {
+      final fresh = await Logo3dImport.redetectFromFiles(
+        pickedPath: pickedPath,
+        masterPath: masterFile.path,
+        minPeakShare: minPeakShare,
+      );
+      if (!mounted) return;
+      setState(() => _importBusy = false);
+      if (fresh == null || fresh.parts.isEmpty) {
+        _showSectionMessage(
+          'No parts found at this setting — the current parts stay.',
+        );
+        return;
+      }
+      setState(() {
+        _importedParts =
+            applySetupChoice(fresh.parts, _importSetupChoice);
+        _importedDetected = fresh.detected;
+      });
+      _showSectionMessage(
+        'Detected ${fresh.parts.length} parts — per-part tweaks '
+        'were reset.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _importBusy = false);
+      _showSectionMessage('Re-detect failed: $e');
+    }
+  }
+
+  /// Back to the Logo menu from the import view: the parts
+  /// go away, the imported master image stays as the
+  /// channel logo (it was adopted on import).
+  void _clearImport() {
+    setState(() {
+      _importedParts = null;
+      _importedDetected = const [];
+      _importedMasterFile = null;
+      _importedPickedPath = null;
+      _sourceView = _LogoSourceView.menu;
+    });
+  }
+
+  /// Save the finished logo as a template: the host runs
+  /// its existing paid parts-save flow (price/validity
+  /// unchanged) with the parts, their scene and the keyed
+  /// master file.
+  void _saveImportedTemplate() {
+    final parts = _importedParts;
+    final file = _importedMasterFile;
+    if (parts == null || parts.isEmpty || file == null) return;
+    widget.onPartsSave?.call(parts, _importedScene, file);
+  }
+
+  /// The template-save button label — the SAME remote price
+  /// as the News Studio parts save (price_logo_parts_save,
+  /// fallback 300 coins), 7 days. This panel never prices;
+  /// it only reads the label the pricing service gives.
+  String _partsSaveLabel() {
+    final PriceSpec s = PricingService.specOr(
+      PricingService.keyLogoPartsSave,
+      fallbackCoins: kLogoPartsSavePriceCoins,
+    );
+    switch (s.kind) {
+      case PriceKind.coins:
+        return 'Save as template — ${s.coins} coins (7 days)';
+      case PriceKind.free:
+        return 'Save as template — FREE (7 days)';
+      case PriceKind.pro:
+        return 'Save as template — Pro only (7 days)';
+      case PriceKind.ad:
+        return 'Save as template — watch an ad (7 days)';
+    }
   }
 
   /// Schedules the static renders for the current combination
@@ -1221,7 +1474,10 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
     return Duration(milliseconds: (12000.0 / safeSpeed).round());
   }
 
-  void _updateSettings(LogoMakerSettings next) {
+  /// Applies [next] as the current settings: spin controller
+  /// sync + host notification. History-free — [_updateSettings]
+  /// records, [_undo]/[_redo] replay.
+  void _applySettings(LogoMakerSettings next) {
     final bool spinChanged = next.spinOn != _settings.spinOn;
     final bool speedChanged = next.spinSpeed != _settings.spinSpeed;
 
@@ -1251,6 +1507,42 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
     widget.onSettingsChanged(next);
   }
 
+  /// The section's one settings path: records the change in
+  /// the undo history, then applies it. [discrete] changes
+  /// (preset, chip, toggle) always record; slider drags
+  /// record at most once per 500 ms (see [_history]).
+  void _updateSettings(LogoMakerSettings next, {bool discrete = false}) {
+    if (next == _settings) return;
+    final bool record = discrete ||
+        DateTime.now().difference(_lastHistoryPush) >
+            const Duration(milliseconds: 500);
+    if (record) {
+      if (_historyIndex < _history.length - 1) {
+        _history.removeRange(_historyIndex + 1, _history.length);
+      }
+      _history.add(next);
+      _historyIndex = _history.length - 1;
+      if (_history.length > 50) {
+        _history.removeAt(0);
+        _historyIndex--;
+      }
+      _lastHistoryPush = DateTime.now();
+    }
+    _applySettings(next);
+  }
+
+  void _undo() {
+    if (!_canUndo) return;
+    _historyIndex--;
+    _applySettings(_history[_historyIndex]);
+  }
+
+  void _redo() {
+    if (!_canRedo) return;
+    _historyIndex++;
+    _applySettings(_history[_historyIndex]);
+  }
+
   void _applyPreset(LogoStylePreset preset) {
     _updateSettings(
       _settings.copyWith(
@@ -1261,6 +1553,7 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
         shadowOn: preset.shadowOn,
         glowOn: preset.glowOn,
       ),
+      discrete: true,
     );
   }
 
@@ -1288,10 +1581,20 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
         child: LayoutBuilder(
           builder: (BuildContext context, BoxConstraints constraints) {
             // Keep preview around 52% of screen height without starving panels.
-            final double targetPreviewHeight = math.min(
-              screenHeight * 0.52,
-              math.max(180.0, constraints.maxHeight - 260.0),
-            );
+            // In 3D-import parts mode the preview shrinks to ~30%
+            // so the compact parts panel (every part's controls
+            // in one layout, no scrolling) fits below it.
+            final bool partsMode = _importedParts != null &&
+                _importedParts!.isNotEmpty;
+            final double targetPreviewHeight = partsMode
+                ? math.min(
+                    screenHeight * 0.30,
+                    math.max(160.0, constraints.maxHeight - 420.0),
+                  )
+                : math.min(
+                    screenHeight * 0.52,
+                    math.max(180.0, constraints.maxHeight - 260.0),
+                  );
 
             return Column(
               children: <Widget>[
@@ -1346,10 +1649,31 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
               ),
             ),
           ),
+          IconButton(
+            key: const Key('logoMakerUndoButton'),
+            onPressed: _canUndo ? _undo : null,
+            icon: Icon(
+              Icons.undo_rounded,
+              color: _canUndo ? Colors.white : Colors.white38,
+              size: 20.0,
+            ),
+            tooltip: 'Undo style change',
+          ),
+          IconButton(
+            key: const Key('logoMakerRedoButton'),
+            onPressed: _canRedo ? _redo : null,
+            icon: Icon(
+              Icons.redo_rounded,
+              color: _canRedo ? Colors.white : Colors.white38,
+              size: 20.0,
+            ),
+            tooltip: 'Redo style change',
+          ),
           const ToolGuideButton(guideId: 'ns.logo_maker', compact: true),
           const SizedBox(width: 6.0),
           GestureDetector(
-            onTap: () => widget.onSave(_settings),
+            onTap: () =>
+                widget.onSave(_settings.copyWith(makerExplicit: true)),
             child: Container(
               padding: const EdgeInsets.symmetric(
                 horizontal: 20.0,
@@ -1409,6 +1733,28 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
           builder: (BuildContext context, BoxConstraints constraints) {
             final Size paintSize =
                 Size(constraints.maxWidth, constraints.maxHeight);
+            // 3D LOGO IMPORT: while an imported logo's parts
+            // are active the preview shows the parts animation
+            // (the same painter the export frames use, on the
+            // same 12 s loop — preview ≡ export) instead of
+            // the depth-styled logo.
+            final importedParts = _importedParts;
+            if (importedParts != null && importedParts.isNotEmpty) {
+              return AnimatedBuilder(
+                animation: _partsLoopController,
+                builder: (BuildContext context, Widget? child) {
+                  return CustomPaint(
+                    size: Size.infinite,
+                    painter: Logo3dPartsPreviewPainter(
+                      master: _currentImage,
+                      parts: importedParts,
+                      tSec: _partsLoopController.value * 12,
+                      scene: _importedScene,
+                    ),
+                  );
+                },
+              );
+            }
             // G3: once the statics for this combination exist,
             // the per-frame paint is a single transformed draw
             // of the cached image; until then the painter runs
@@ -1586,7 +1932,8 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
             const SizedBox(height: 8.0),
             GestureDetector(
               key: const Key('logoMakerPanelSaveButton'),
-              onTap: () => widget.onSave(_settings),
+              onTap: () =>
+                  widget.onSave(_settings.copyWith(makerExplicit: true)),
               child: Container(
                 padding: const EdgeInsets.symmetric(vertical: 13.0),
                 alignment: Alignment.center,
@@ -1640,6 +1987,41 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
                   borderRadius: BorderRadius.circular(16.0),
                 ),
               ),
+            ),
+            const SizedBox(height: 12.0),
+            if (_pngStatus != null) ...<Widget>[
+              Text(
+                _pngStatus!,
+                style: const TextStyle(color: Colors.white70, fontSize: 12.0),
+              ),
+              const SizedBox(height: 8.0),
+            ],
+            OutlinedButton.icon(
+              key: const Key('logoMakerExportPngButton'),
+              onPressed:
+                  _pngExporting ? null : () => unawaited(_exportPng()),
+              icon: const Icon(
+                Icons.image_outlined,
+                size: 18.0,
+                color: _kAccentCyan,
+              ),
+              label: Text(
+                _pngExporting ? 'Exporting PNG…' : 'Export PNG (transparent)',
+                style: const TextStyle(color: Colors.white, fontSize: 13.0),
+              ),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 12.0),
+                side: const BorderSide(color: _kCardBorderColor),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16.0),
+                ),
+              ),
+            ),
+            const SizedBox(height: 6.0),
+            const Text(
+              'A standalone 2048 px transparent PNG of this styled '
+              'logo — use it anywhere, on any background.',
+              style: TextStyle(color: Colors.white54, fontSize: 12.0),
             ),
           ],
         ),
@@ -1888,6 +2270,70 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
     }
   }
 
+  /// Exports the styled logo as a standalone transparent PNG
+  /// (v1.32.0): the depth static at 2048 px — the same render
+  /// the clip and the export use, plus the lighting pass when
+  /// it is non-neutral — written to a temp file and handed to
+  /// the system share sheet, the app's established way of
+  /// giving the user an exported file. Any failure lands in
+  /// the status line with the reason; nothing fails silently.
+  Future<void> _exportPng() async {
+    if (_pngExporting) return;
+    setState(() {
+      _pngExporting = true;
+      _pngStatus = 'Rendering PNG…';
+    });
+    try {
+      ui.Image styled = await renderLogoDepthStatic(
+        image: _currentImage,
+        settings: _settings,
+        backFacing: false,
+        size: const Size(2048, 2048),
+      );
+      if (!_settings.lightingCamera.isNeutral) {
+        try {
+          final ui.Image lit = await renderLogoLightingPass(
+            image: styled,
+            settings: _settings.lightingCamera,
+          );
+          styled.dispose();
+          styled = lit;
+        } catch (_) {
+          // The unlit styled image stands.
+        }
+      }
+      final ByteData? bytes =
+          await styled.toByteData(format: ui.ImageByteFormat.png);
+      styled.dispose();
+      if (bytes == null) {
+        throw StateError('PNG render produced no bytes.');
+      }
+      final Directory tmp = await getTemporaryDirectory();
+      final File file = File(
+        p.join(tmp.path, 'logo_styled_2048.png'),
+      );
+      await file.writeAsBytes(bytes.buffer.asUint8List());
+      await SharePlus.instance.share(
+        ShareParams(files: <XFile>[XFile(file.path)]),
+      );
+      if (!mounted) return;
+      setState(() {
+        _pngStatus = 'Logo PNG ready — logo_styled_2048.png';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pngStatus = 'PNG export failed: $e';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _pngExporting = false;
+        });
+      }
+    }
+  }
+
   /// v1.21.0 — the Reveal panel: the checked Studio's parts
   /// (style chips, backdrop chips, Play + scrub) rebuilt on
   /// the section's own chrome, plus the backdrop glow slider
@@ -1990,6 +2436,7 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
                     swatchColors: const <Color>[],
                     onTap: () => _updateSettings(
                       _settings.copyWith(backdropId: backdrop.id),
+                      discrete: true,
                     ),
                   );
                 },
@@ -2138,6 +2585,62 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
             ),
           ],
         );
+      case _LogoSourceView.icons:
+        // v1.32.0: icon marks — the logo apps' icon library,
+        // built from the app's own bundled Material Icons.
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            _buildSourceBackRow(),
+            Expanded(
+              child: LogoIconPicker(
+                onPicked: (ui.Image image) =>
+                    _adoptNewLogo(image, 'Icon logo'),
+              ),
+            ),
+          ],
+        );
+      case _LogoSourceView.import3d:
+        // v1.32.0: 3D Logo Import — pick a logo image, the
+        // system removes its background and detects its
+        // parts generically, asks how to set it up, then
+        // shows every part's controls in ONE fixed panel
+        // (no scrolling to find an option).
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            _buildSourceBackRow(),
+            Expanded(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: _kCardFillColor,
+                  borderRadius: BorderRadius.circular(_kCardRadius),
+                  border:
+                      Border.all(color: _kCardBorderColor, width: 1.0),
+                ),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(14.0),
+                  child: _importedParts == null
+                      ? _buildImport3dPick()
+                      : Logo3dPartsPanel(
+                          parts: _importedParts!,
+                          detected: _importedDetected,
+                          onPartsChanged: (parts) => setState(
+                            () => _importedParts = parts,
+                          ),
+                          onRedetect: _redetectParts,
+                          onClose: _clearImport,
+                          onSaveTemplate: widget.onPartsSave == null
+                              ? null
+                              : _saveImportedTemplate,
+                          saveLabel: _partsSaveLabel(),
+                          busy: _importBusy,
+                        ),
+                ),
+              ),
+            ),
+          ],
+        );
       case _LogoSourceView.menu:
         return Container(
           decoration: BoxDecoration(
@@ -2222,12 +2725,33 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
                     () => _sourceView = _LogoSourceView.shapes,
                   ),
                 ),
+                const SizedBox(height: 8.0),
+                _buildSourceButton(
+                  key: const Key('logoMakerIconsButton'),
+                  icon: Icons.auto_awesome_rounded,
+                  label: 'Pick an Icon',
+                  onTap: () => setState(
+                    () => _sourceView = _LogoSourceView.icons,
+                  ),
+                ),
+                const SizedBox(height: 8.0),
+                _buildSourceButton(
+                  key: const Key('logoMakerImport3dButton'),
+                  icon: Icons.layers_outlined,
+                  label: 'Import 3D Logo',
+                  onTap: () => setState(
+                    () => _sourceView = _LogoSourceView.import3d,
+                  ),
+                ),
                 const SizedBox(height: 12.0),
                 const Text(
-                  'A logo made from text or a shape becomes the '
-                  'channel logo right away. The 3D Cube and Parts '
-                  'controls stay in the News Studio Logo tool — '
-                  'nothing was removed.',
+                  'A logo made from text, a shape or an icon becomes '
+                  'the channel logo right away. Import 3D Logo takes '
+                  'your own logo image, removes its background and '
+                  'detects its parts automatically — every part gets '
+                  'its own rotate, move, scale and spin controls, all '
+                  'in one panel. The 3D Cube and Parts controls stay '
+                  'in the News Studio Logo tool — nothing was removed.',
                   style: TextStyle(color: Colors.white54, fontSize: 12.0),
                 ),
               ],
@@ -2263,6 +2787,62 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
           ],
         ),
       ),
+    );
+  }
+
+  /// 3D Logo Import — the pick step: what happens, then the
+  /// pick button (or the progress while it runs).
+  Widget _buildImport3dPick() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        const Text(
+          'Import 3D Logo',
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 13.0,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 8.0),
+        const Text(
+          'Pick your own logo image — any logo, any number of '
+          'parts (3, 5, 6 or more — circles, cubes, badges, any '
+          'shape). The system removes its background, detects '
+          'every part automatically, asks how you want it set '
+          'up, and then gives each part its own rotate, move, '
+          'scale and spin controls in one panel.',
+          style: TextStyle(color: Colors.white70, fontSize: 12.0),
+        ),
+        const SizedBox(height: 14.0),
+        if (_importBusy) ...[
+          Row(
+            children: <Widget>[
+              const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: 12.0),
+              Expanded(
+                child: Text(
+                  _importStatus ?? 'Working…',
+                  style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 12.0,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ] else
+          _buildSourceButton(
+            key: const Key('logoMakerImport3dPickButton'),
+            icon: Icons.image_outlined,
+            label: 'Pick a logo image',
+            onTap: _import3dLogo,
+          ),
+      ],
     );
   }
 
@@ -2333,8 +2913,9 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
             _buildToggleTile(
               label: 'Spin',
               value: _settings.spinOn,
-              onChanged: (bool value) =>
-                  _updateSettings(_settings.copyWith(spinOn: value)),
+              onChanged: (bool value) => _updateSettings(
+                  _settings.copyWith(spinOn: value),
+                  discrete: true),
             ),
             const SizedBox(height: 8.0),
             _buildSliderRow(
@@ -2434,8 +3015,9 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
                     child: _buildToggleTile(
                       label: 'Shadow',
                       value: _settings.shadowOn,
-                      onChanged: (bool value) =>
-                          _updateSettings(_settings.copyWith(shadowOn: value)),
+                      onChanged: (bool value) => _updateSettings(
+                          _settings.copyWith(shadowOn: value),
+                          discrete: true),
                     ),
                   ),
                   const SizedBox(width: 10.0),
@@ -2443,8 +3025,9 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
                     child: _buildToggleTile(
                       label: 'Glow',
                       value: _settings.glowOn,
-                      onChanged: (bool value) =>
-                          _updateSettings(_settings.copyWith(glowOn: value)),
+                      onChanged: (bool value) => _updateSettings(
+                          _settings.copyWith(glowOn: value),
+                          discrete: true),
                     ),
                   ),
                 ],
@@ -2486,6 +3069,7 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
                       swatchColors: swatch,
                       onTap: () => _updateSettings(
                         _settings.copyWith(materialId: option.id),
+                        discrete: true,
                       ),
                     );
                   },

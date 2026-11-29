@@ -97,7 +97,7 @@ const List<LogoTextStyle> kLogoTextStyles = [
   LogoTextStyle(
     id: 'chrome_block',
     name: 'Chrome Block',
-    fontFamily: 'Courier New',
+    fontFamily: 'Courier Prime',
     fontWeight: FontWeight.w900,
     letterSpacing: 2.5,
     gradientColors: [
@@ -112,7 +112,7 @@ const List<LogoTextStyle> kLogoTextStyles = [
   LogoTextStyle(
     id: 'royal_serif',
     name: 'Royal Serif',
-    fontFamily: 'Georgia',
+    fontFamily: 'Arvo',
     fontWeight: FontWeight.w700,
     letterSpacing: 1.8,
     gradientColors: [
@@ -1190,6 +1190,256 @@ class _LogoShapePickerState extends State<LogoShapePicker> {
               label: _isRendering ? 'Rendering...' : 'Use This Shape',
               enabled: !_isRendering,
               onPressed: _handleUseShape,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PART C — ICON MARKS (v1.32.0)
+// ---------------------------------------------------------------------------
+
+/// One icon mark: a Material icon drawn as a logo mark. The
+/// icons are Flutter's own bundled Material Icons — no new
+/// assets, no downloads, no licence question (the app already
+/// ships them via uses-material-design), and they render
+/// offline, exactly like the shapes above.
+class LogoIconDef {
+  final String id;
+  final String name;
+  final IconData icon;
+
+  const LogoIconDef({
+    required this.id,
+    required this.name,
+    required this.icon,
+  });
+}
+
+/// Curated icon marks for channel/news logos: the marks logo
+/// apps ship as their icon library, in the set that reads at
+/// small sizes and survives the 3D depth treatment.
+const List<LogoIconDef> kLogoIcons = <LogoIconDef>[
+  LogoIconDef(id: 'star', name: 'Star', icon: Icons.star_rounded),
+  LogoIconDef(id: 'bolt', name: 'Bolt', icon: Icons.bolt_rounded),
+  LogoIconDef(id: 'crown', name: 'Crown', icon: Icons.workspace_premium_rounded),
+  LogoIconDef(id: 'heart', name: 'Heart', icon: Icons.favorite_rounded),
+  LogoIconDef(id: 'shield', name: 'Shield', icon: Icons.shield_rounded),
+  LogoIconDef(id: 'diamond', name: 'Diamond', icon: Icons.diamond_rounded),
+  LogoIconDef(id: 'rocket', name: 'Rocket', icon: Icons.rocket_launch_rounded),
+  LogoIconDef(id: 'globe', name: 'Globe', icon: Icons.public_rounded),
+  LogoIconDef(id: 'camera', name: 'Camera', icon: Icons.videocam_rounded),
+  LogoIconDef(id: 'music', name: 'Music', icon: Icons.music_note_rounded),
+  LogoIconDef(id: 'mic', name: 'Mic', icon: Icons.mic_rounded),
+  LogoIconDef(id: 'news', name: 'News', icon: Icons.newspaper_rounded),
+  LogoIconDef(id: 'play', name: 'Play', icon: Icons.play_circle_fill_rounded),
+  LogoIconDef(id: 'flame', name: 'Flame', icon: Icons.local_fire_department_rounded),
+  LogoIconDef(id: 'sun', name: 'Sun', icon: Icons.wb_sunny_rounded),
+  LogoIconDef(id: 'moon', name: 'Moon', icon: Icons.nightlight_round),
+  LogoIconDef(id: 'leaf', name: 'Leaf', icon: Icons.eco_rounded),
+  LogoIconDef(id: 'gem', name: 'Gem', icon: Icons.auto_awesome_rounded),
+  LogoIconDef(id: 'trophy', name: 'Trophy', icon: Icons.emoji_events_rounded),
+  LogoIconDef(id: 'anchor', name: 'Anchor', icon: Icons.anchor_rounded),
+  LogoIconDef(id: 'target', name: 'Target', icon: Icons.track_changes_rounded),
+  LogoIconDef(id: 'feather', name: 'Feather', icon: Icons.park_rounded),
+  LogoIconDef(id: 'flash', name: 'Flash', icon: Icons.flash_on_rounded),
+  LogoIconDef(id: 'badge', name: 'Badge', icon: Icons.verified_rounded),
+];
+
+/// Renders [icon] as a square transparent image of [size] px
+/// in [color], centred with a margin so the glyph never
+/// clips. The MaterialIcons family is bundled with the app,
+/// so this works offline and in tests.
+Future<ui.Image> renderLogoIcon({
+  required IconData icon,
+  required Color color,
+  int size = 512,
+}) async {
+  final int dim = math.max(1, size);
+  final double fontSize = dim * 0.86;
+  final TextPainter painter = TextPainter(
+    text: TextSpan(
+      text: String.fromCharCode(icon.codePoint),
+      style: TextStyle(
+        fontFamily: icon.fontFamily,
+        fontSize: fontSize,
+        color: color,
+      ),
+    ),
+    textDirection: TextDirection.ltr,
+    textAlign: TextAlign.center,
+  )..layout(maxWidth: dim.toDouble());
+  final double w = painter.width;
+  final double h = painter.height;
+  final recorder = ui.PictureRecorder();
+  final Canvas canvas = Canvas(recorder);
+  painter.paint(
+    canvas,
+    Offset((dim - w) / 2, (dim - h) / 2),
+  );
+  painter.dispose();
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(dim, dim);
+  picture.dispose();
+  return image;
+}
+
+class LogoIconPicker extends StatefulWidget {
+  final void Function(ui.Image) onPicked;
+
+  const LogoIconPicker({
+    super.key,
+    required this.onPicked,
+  });
+
+  @override
+  State<LogoIconPicker> createState() => _LogoIconPickerState();
+}
+
+class _LogoIconPickerState extends State<LogoIconPicker> {
+  String _selectedIconId = kLogoIcons.first.id;
+  _ShapeColorScheme _selectedScheme = _kShapeColorSchemes.first;
+  bool _isRendering = false;
+
+  Future<void> _handleUseIcon() async {
+    if (_isRendering) return;
+    setState(() => _isRendering = true);
+    try {
+      final LogoIconDef def = kLogoIcons.firstWhere(
+        (d) => d.id == _selectedIconId,
+        orElse: () => kLogoIcons.first,
+      );
+      final ui.Image image = await renderLogoIcon(
+        icon: def.icon,
+        color: _selectedScheme.colors.first,
+        size: 512,
+      );
+      if (mounted) {
+        widget.onPicked(image);
+      } else {
+        image.dispose();
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isRendering = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: _kBgColor,
+      width: double.infinity,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Icons',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 14),
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: kLogoIcons.length,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 4,
+                crossAxisSpacing: 10,
+                mainAxisSpacing: 10,
+                childAspectRatio: 0.92,
+              ),
+              itemBuilder: (context, index) {
+                final def = kLogoIcons[index];
+                final bool selected = def.id == _selectedIconId;
+                return GestureDetector(
+                  onTap: () {
+                    if (_selectedIconId == def.id) return;
+                    setState(() => _selectedIconId = def.id);
+                  },
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: _kCardFill,
+                      borderRadius: BorderRadius.circular(_kCardRadius),
+                      border: Border.all(
+                        color: selected ? _kCyan : _kCardBorder,
+                        width: selected ? 2 : 1,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          def.icon,
+                          color: _selectedScheme.colors.first,
+                          size: 34,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          def.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: selected ? Colors.white : Colors.white70,
+                            fontSize: 11,
+                            fontWeight: selected
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 18),
+            const Text(
+              'Color',
+              style: TextStyle(
+                color: Colors.white70,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 42,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _kShapeColorSchemes.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 10),
+                itemBuilder: (context, index) {
+                  final scheme = _kShapeColorSchemes[index];
+                  final bool isSelected =
+                      scheme.name == _selectedScheme.name;
+                  return _SelectableChip(
+                    label: scheme.name,
+                    selected: isSelected,
+                    swatchColors: scheme.colors,
+                    onTap: () {
+                      if (_selectedScheme.name == scheme.name) return;
+                      setState(() => _selectedScheme = scheme);
+                    },
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 20),
+            _GlowingGradientButton(
+              label: _isRendering ? 'Rendering...' : 'Use This Icon',
+              enabled: !_isRendering,
+              onPressed: _handleUseIcon,
             ),
           ],
         ),

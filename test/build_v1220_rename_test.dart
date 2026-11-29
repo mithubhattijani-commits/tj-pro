@@ -63,10 +63,10 @@ void main() {
       expect(manifest, contains('android:pathPrefix="/apps/tj-pro"'));
     });
 
-    test('pubspec package name still tj_pro, version is 1.31.0+50', () {
+    test('pubspec package name still tj_pro, version is 1.32.0+51', () {
       final pubspec = File('pubspec.yaml').readAsStringSync();
       expect(pubspec, contains('name: tj_pro'));
-      expect(pubspec, contains('version: 1.31.0+50'));
+      expect(pubspec, contains('version: 1.32.0+51'));
       expect(pubspec, contains('description: "Jaani Studio — '));
     });
   });

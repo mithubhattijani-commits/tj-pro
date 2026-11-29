@@ -305,6 +305,15 @@ class _TemplateMediaPreviewState extends State<TemplateMediaPreview> {
             preset: preset,
             fontReady: widget.fontReady,
             height: h,
+            // Landscape fix (v1.32.0): the furniture preview MUST
+            // get this widget's aspect. It used to fall back to
+            // the 9/16 default, so with 16:9 selected the ribbons
+            // / ticker / reporter / logo rendered as a portrait
+            // strip at the left of the wide canvas, black on the
+            // right — while the media layer (already aspect-aware)
+            // filled the landscape main area. Preview and export
+            // now agree at both aspects.
+            aspectRatio: widget.aspectRatio,
             elementOverrides: widget.elementOverrides,
             tickerLabel: widget.tickerLabel,
             headlineFontFamily: widget.headlineFontFamily,
