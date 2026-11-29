@@ -42,10 +42,6 @@ const Map<String, (String, String)> kEngineInfo = {
     'Artistic Style — Rain Princess',
     'Photo artistic style',
   ),
-  'dfn3': (
-    'Voice Enhance (DeepFilterNet 3)',
-    'Not used by any tool yet — pipeline not ported',
-  ),
   'rnnoise_models': ('Noise Reduction (RNNoise)', 'Voice noise reduction'),
   // v1.30.0 — free photo upgrades (downloadable packs, fetched
   // once, then offline). Sizes are the exact pinned bytes from

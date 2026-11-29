@@ -256,12 +256,6 @@ class AppConfig {
   // sizes/licences). A pack/file with NO entry here is simply not
   // hosted yet — ModelPackService fails soft (returns false) instead
   // of downloading garbage:
-  //   - dfn3 (v1.5.0): upstream ships ONLY a release tar.gz, so the
-  //     four files were extracted from the tested tarball and are
-  //     mirrored on nigraantv.xyz (apps/models/) — the URLs below.
-  //     NOTE: the pack is downloadable, but the DFN3 DSP pipeline
-  //     is still NOT ported (see AudioEnhanceService's header);
-  //     nothing in the app claims DFN3 until that port is verified.
   //   - rife_v46 (v1.5.0): the tested ONNX is mirrored on
   //     nigraantv.xyz (apps/models/rife_v4.6.onnx) — URL below.
   static const Map<String, String> modelPackUrls = <String, String>{
@@ -309,17 +303,6 @@ class AppConfig {
     // on the Nigraan site (verified live: 200, 21,297,017 bytes).
     'rife_v46/rife_v4.6.onnx':
         'https://nigraantv.xyz/apps/models/rife_v4.6.onnx',
-    // DeepFilterNet3 (MIT/Apache-2.0) — the four files extracted
-    // from the tested upstream tarball and mirrored on the Nigraan
-    // site. Downloadable from v1.5.0; the DSP port is still pending
-    // verification (AudioEnhanceService keeps its ffmpeg chain and
-    // never claims this pack).
-    'dfn3/enc.onnx': 'https://nigraantv.xyz/apps/models/enc.onnx',
-    'dfn3/erb_dec.onnx':
-        'https://nigraantv.xyz/apps/models/erb_dec.onnx',
-    'dfn3/df_dec.onnx':
-        'https://nigraantv.xyz/apps/models/df_dec.onnx',
-    'dfn3/config.ini': 'https://nigraantv.xyz/apps/models/config.ini',
     // RNNoise model for ffmpeg's arnndn filter (official xiph models
     // mirrored by GregorR/rnnoise-models for exactly this filter):
     // cb.rnnn = the general-purpose speech model (conjoined-burgers).

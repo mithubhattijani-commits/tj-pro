@@ -153,19 +153,6 @@ class ModelPackService {
     ModelPack('fns_rain', <ModelPackFile>[
       ModelPackFile('rain-princess-9.onnx', expectedBytes: 6728029),
     ]),
-    // DeepFilterNet3 (MIT/Apache-2.0) — HD voice enhance. Upstream
-    // ships only a release tar.gz; from v1.5.0 the four files are
-    // mirrored on nigraantv.xyz (sizes below = the extracted files,
-    // pinned so the sanity check covers them too). The pack is
-    // downloadable, but the DFN3 DSP pipeline is NOT ported yet —
-    // AudioEnhanceService ships its ffmpeg chain meanwhile and
-    // never claims this pack.
-    ModelPack('dfn3', <ModelPackFile>[
-      ModelPackFile('enc.onnx', expectedBytes: 1954042),
-      ModelPackFile('erb_dec.onnx', expectedBytes: 3292397),
-      ModelPackFile('df_dec.onnx', expectedBytes: 3340803),
-      ModelPackFile('config.ini', expectedBytes: 2067),
-    ]),
     // RNNoise .rnnn model(s) for ffmpeg's arnndn filter — reduce
     // noise (AudioEnhanceService). cb.rnnn is the general-purpose
     // speech model from the official xiph model set.
