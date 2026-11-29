@@ -84,12 +84,57 @@ jobs:
           # Without this, Verify APKs and the Upload steps look for
           # app-<abi>-release.apk files that were never created (run #283
           # failed exactly there: "No such file or directory", exit 2).
-          shorebird release android --artifact apk --target-platform android-arm --build-number 1051 --flutter-version 3.47.9 --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
-          shorebird release android --artifact apk --target-platform android-arm64 --build-number 2051 --flutter-version 3.47.9 --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-          shorebird release android --artifact apk --target-platform android-x64 --build-number 4051 --flutter-version 3.47.9 --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/app-x86_64-release.apk
+          # Idempotency (run #285): `shorebird release` has no
+          # force/overwrite option — re-running against releases that
+          # already exist fails with exit 70 ("It looks like you have an
+          # existing android release for version 1.32.0+1051. Please bump
+          # your version number and try again."). A re-run must still
+          # produce the per-ABI APKs for Verify/Upload, so each ABI goes
+          # through release_one(): try `shorebird release` first; if the
+          # release already exists, build the APK without creating a
+          # release. The release command builds the APK BEFORE the
+          # version check (proven by run #285's log: "Built
+          # build/app/outputs/flutter-apk/app-release.apk (426.8MB)"
+          # precedes the error), so the just-built APK may be reused —
+          # but ONLY when the log proves it was built by this very
+          # command ("Built <apk>" line) AND the file exists AND is
+          # > 50 MB; otherwise fall back to a plain `flutter build apk`
+          # (Shorebird Flutter on PATH) with the identical flags. Any
+          # other failure (auth, network, build error) still fails the
+          # job. For a future version (e.g. v1.33.0) the releases do not
+          # exist yet, so the `shorebird release` path runs normally and
+          # publishes. The APK is copied to its per-ABI name
+          # immediately after each ABI, before the next build
+          # overwrites app-release.apk.
+          release_one() {
+            local platform="$1" build_number="$2" abi_name="$3"
+            local apk="build/app/outputs/flutter-apk/app-release.apk"
+            local dest="build/app/outputs/flutter-apk/app-${abi_name}-release.apk"
+            local log="/tmp/shorebird-release-${build_number}.log"
+            rm -f "$log"
+            if shorebird release android --artifact apk --target-platform "$platform" --build-number "$build_number" --flutter-version 3.47.9 --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID" >"$log" 2>&1; then
+              echo "Published Shorebird release 1.32.0+${build_number}"
+              cat "$log"
+            elif grep -qF "existing android release" "$log"; then
+              echo "Release 1.32.0+${build_number} already exists — building its APK without creating a release"
+              cat "$log"
+              if grep -qF "Built $apk" "$log" && [ -f "$apk" ] && [ "$(stat -c%s "$apk")" -gt 50000000 ]; then
+                echo "Reusing the APK the release command just built ($apk)"
+              else
+                echo "Release command left no fresh APK; building it directly with Flutter"
+                flutter build apk --release --target-platform "$platform" --build-number "$build_number" --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
+              fi
+            else
+              echo "ERROR: shorebird release failed for 1.32.0+${build_number} for a reason other than an existing release:" >&2
+              cat "$log" >&2
+              return 1
+            fi
+            cp "$apk" "$dest"
+            ls -lh "$dest"
+          }
+          release_one android-arm 1051 armeabi-v7a
+          release_one android-arm64 2051 arm64-v8a
+          release_one android-x64 4051 x86_64
           ls -lh build/app/outputs/flutter-apk/app-*-release.apk
       - name: Verify APKs
         env:
