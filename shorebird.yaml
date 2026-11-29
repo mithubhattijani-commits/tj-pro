@@ -1,0 +1,6 @@
+# Shorebird Code Push — Jaani Studio (Option A: 3 releases, one per ABI)
+#
+# The three ABI releases (1.32.0+1051 armeabi-v7a, +2051 arm64-v8a,
+# +4051 x86_64) all point at this one app_id: each release version is a
+# separate Shorebird release of the SAME app.
+app_id: b08fd0ec-0966-4361-9d84-8dc430c30c92
