@@ -328,7 +328,14 @@ class RotatingLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (parts.isNotEmpty) {
+    // ANIMATION MODE (2026-11-30): the user's choice, made
+    // after the parts are set. Front and All modes show the
+    // parts animation (one by one, or all on their own
+    // settings); Cube mode shows the whole logo as the
+    // rotating 3D cube even though parts are defined — the
+    // parts are kept and saved, they just do not animate.
+    // No parts at all → the cube, as before.
+    if (logoPartsAnimateAsParts(parts, partsScene)) {
       return LogoPartsView(
         parts: parts,
         size: size,

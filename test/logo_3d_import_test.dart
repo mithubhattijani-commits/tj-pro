@@ -500,7 +500,10 @@ void main() {
             Scaffold(
               body: SizedBox(
                 width: 400,
-                height: 400,
+                // 530 px: the panel gained the animation-mode row
+                // (2026-11-30) on top of the 450 px manual-count
+                // panel (measured 520 px at 0.7 text scale).
+                height: 530,
                 child: Logo3dPartsPanel(
                 parts: panelParts(),
                 detected: const [
@@ -521,6 +524,8 @@ void main() {
                   ),
                 ],
                 onPartsChanged: onPartsChanged,
+                scene: LogoPartsScene(),
+                onSceneChanged: (_) {},
                 onRedetect: (_) {},
                 onClose: () {},
                 onSaveTemplate: onSaveTemplate,
@@ -570,7 +575,7 @@ void main() {
         find.byKey(const Key('logo3dSaveTemplateButton')),
         findsOneWidget,
       );
-      // The fixed panel fits its 400 px box with no overflow.
+      // The fixed panel fits its 450 px box with no overflow.
       expect(tester.takeException(), isNull);
     });
 

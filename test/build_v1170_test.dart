@@ -77,23 +77,6 @@ void main() {
   });
 
   group('G1 — reporter cutout composite (pure)', () {
-    test('cutout carries photo RGB + matte alpha at photo size', () {
-      final photo = _solid(4, 2, 200, 30, 30);
-      final matted = _solid(4, 2, 200, 30, 30, a: 255);
-      // Left half transparent in the matte.
-      for (var y = 0; y < 2; y++) {
-        for (var x = 0; x < 2; x++) {
-          matted.setPixelRgba(x, y, 200, 30, 30, 0);
-        }
-      }
-      final out = reporterCutoutFromMatte(photo, matted);
-      expect(out.width, 4);
-      expect(out.height, 2);
-      expect(out.getPixel(0, 0).a, 0);
-      expect(out.getPixel(3, 0).a, 255);
-      expect(out.getPixel(3, 0).r, 200);
-    });
-
     test('replace composite over a solid colour is opaque', () {
       final cutout = _solid(3, 3, 0, 0, 0, a: 0);
       final out = reporterReplaceComposite(cutout, colorArgb: 0xFF204060);

@@ -1234,9 +1234,9 @@ const Map<String, ToolGuideEntry> _nsGuides = {
         'Recording by reading the script from the Teleprompter also happens from here.',
     steps: [
       'Write the reporter\'s name and attach a photo.',
-      'Choose the strap style — it will show in the preview.',
+      'Pick the name font and the position/size in the Style section.',
       'Background Remove / Replace runs in the background with progress in the status line — the app stays responsive while it works.',
-      'For a photo on a SOLID background (like a green screen), the Background section\'s chroma key is quicker than the AI remove: "Auto remove (chroma)" detects the border colour by itself, or tap "Pick key colour" and tap the background in the photo; the Tolerance slider sets how much of the colour is removed. It works on a copy — "Remove key" brings the original photo back, and the preview and the export both use the same keyed photo.',
+      'For a photo on a SOLID background (like a green screen), the Background section\'s chroma key is quicker than the AI remove — and needs no AI model download: "Remove solid colour" detects the border colour by itself, or tap "Pick key colour" and tap the background in the photo, or tap a colour in the Key colour picker row; the Tolerance slider sets how much of the colour is removed. It works on a copy — "Remove key" brings the original photo back, and the preview and the export both use the same keyed photo.',
       'If speaking is difficult, open the Teleprompter: the script will run in front of you, read and record — the recording joins the clips by itself.',
     ],
     tips: [

@@ -33,6 +33,7 @@ library;
 
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -41,7 +42,7 @@ import '../app_config.dart';
 
 /// One file inside a [ModelPack].
 class ModelPackFile {
-  const ModelPackFile(this.name, {this.expectedBytes = 0});
+  const ModelPackFile(this.name, {this.expectedBytes = 0, this.expectedSha256});
 
   /// File name inside the pack directory (also the URL key suffix).
   final String name;
@@ -52,6 +53,17 @@ class ModelPackFile {
   /// (see [_fileOk]) — the old "at least 90%" rule let truncated
   /// downloads pass and reach native code.
   final int expectedBytes;
+
+  /// SHA-256 hex of the file as served (null = not pinned). When
+  /// set, a file must ALSO match this hash to count as sane: the
+  /// exact-size check alone cannot catch a right-size-but-corrupt
+  /// file (two concurrent downloads racing on one `.part`, or a
+  /// killed download leaving zero-filled holes), and
+  /// OrtSession.fromFile on such a file aborts the process
+  /// outright. Only the crash-vector pack (BiRefNet) is pinned —
+  /// the other packs' consumers fail soft, and their hashes were
+  /// not measured.
+  final String? expectedSha256;
 }
 
 /// A named set of model files downloaded together.
@@ -121,8 +133,20 @@ class ModelPackService {
       ModelPackFile('migan_pipeline_v2.onnx', expectedBytes: 28079181),
     ]),
     // BiRefNet_lite fp16 (MIT) — photo BG matte at fixed 1024x1024.
+    // SHA-256 pinned 2026-11-30: measured from the live HuggingFace
+    // file (onnx-community/BiRefNet_lite-ONNX, main, onnx/
+    // model_fp16.onnx) — exact size 114,538,221 B, ONNX header
+    // "pytorch", sha256 d39b897c…ec402. A right-size-but-corrupt
+    // copy of THIS file is what aborts the app in
+    // OrtSession.fromFile, so this is the one pack whose content
+    // is verified (see [_fileOk]).
     ModelPack('birefnet_fp16', <ModelPackFile>[
-      ModelPackFile('model_fp16.onnx', expectedBytes: 114538221),
+      ModelPackFile(
+        'model_fp16.onnx',
+        expectedBytes: 114538221,
+        expectedSha256:
+            'd39b897ceb16ae654c1731f3dba0cf9b368d9cae74b5a57459b455cc8bfec402',
+      ),
     ]),
     // Real-ESRGAN general-x4v3 (BSD-3) — photo enhance.
     ModelPack('esrgan', <ModelPackFile>[
@@ -241,6 +265,10 @@ class ModelPackService {
       for (final name in names) {
         final file = File(p.join(dir.path, name));
         if (await file.exists()) await file.delete();
+        // v1.33.0: the hash sidecar goes with the file — a
+        // re-downloaded file must be hashed on its own merit,
+        // never trusted on the deleted file's marker.
+        await _deleteQuiet(File('${file.path}.sha256'));
       }
     } catch (_) {
       // Best-effort: ensurePack's own sanity checks decide what
@@ -254,6 +282,18 @@ class ModelPackService {
   /// exact sizes), so a truncated ~92% download passed here and the
   /// planner flagged it damaged on every launch — a repair loop.
   /// One threshold, in one place: exact.
+  ///
+  /// v1.33.0 reporter fix: when [ModelPackFile.expectedSha256] is
+  /// set, the file must ALSO match that hash. Size alone cannot
+  /// catch a right-size-but-corrupt file (a raced `.part` write
+  /// leaves zero-filled holes at exactly the expected size), and
+  /// such a file aborts the app in OrtSession.fromFile. The hash
+  /// runs ONCE per file: a passing check stamps a `<name>.sha256`
+  /// sidecar (hash + size + mtime), and later calls trust the
+  /// sidecar only while the file is unchanged (a cheap read). A
+  /// file whose hash mismatches is rejected — the caller
+  /// re-downloads it — so a corrupt model already on a phone is
+  /// healed on the next BG Remove instead of crashing forever.
   Future<bool> _fileOk(File file, ModelPackFile spec) async {
     try {
       if (!await file.exists()) return false;
@@ -262,9 +302,69 @@ class ModelPackService {
       if (spec.expectedBytes > 0 && len != spec.expectedBytes) {
         return false;
       }
-      return true;
+      if (spec.expectedSha256 == null) return true;
+      return await _hashMatches(file, spec);
     } catch (_) {
       return false;
+    }
+  }
+
+  /// True when [file] matches [spec.expectedSha256] — via the
+  /// stamped sidecar when present, otherwise by hashing the file
+  /// once (streamed, never a 114 MB in-memory read) and stamping
+  /// the sidecar on a match. A mismatch deletes any stale sidecar
+  /// so the next call re-checks instead of trusting it.
+  Future<bool> _hashMatches(File file, ModelPackFile spec) async {
+    final expected = spec.expectedSha256;
+    if (expected == null) return true;
+    try {
+      if (await _shaMarkerOk(file, spec)) return true;
+      final digest = await sha256.bind(file.openRead()).first;
+      if (digest.toString() == expected) {
+        await _writeShaMarker(file, spec);
+        return true;
+      }
+      await _deleteQuiet(File('${file.path}.sha256'));
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The `<name>.sha256` sidecar holds the verification of a file
+  /// already checked once — `<sha256>|<length>|<modifiedMs>`.
+  /// The size + mtime bind the verdict to THIS file content: a
+  /// file replaced or rewritten after verification (new mtime)
+  /// is re-hashed instead of trusted. Trusting the hash alone
+  /// would accept a tampered file — a scratch test that flipped
+  /// one byte in a verified file proved it.
+  Future<bool> _shaMarkerOk(File file, ModelPackFile spec) async {
+    try {
+      final marker = File('${file.path}.sha256');
+      if (!await marker.exists()) return false;
+      final saved = (await marker.readAsString()).trim();
+      final parts = saved.split('|');
+      if (parts.length != 3 || parts[0] != spec.expectedSha256) {
+        return false;
+      }
+      final stat = await file.stat();
+      return parts[1] == stat.size.toString() &&
+          parts[2] == stat.modified.millisecondsSinceEpoch.toString();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Stamp the `<name>.sha256` sidecar after a passing hash check.
+  Future<void> _writeShaMarker(File file, ModelPackFile spec) async {
+    try {
+      final stat = await file.stat();
+      await File('${file.path}.sha256').writeAsString(
+        '${spec.expectedSha256!}|${stat.size}|'
+        '${stat.modified.millisecondsSinceEpoch}',
+      );
+    } catch (_) {
+      // Best-effort: the next call just re-hashes the file.
     }
   }
 
@@ -349,6 +449,18 @@ class ModelPackService {
   /// Production never sets it.
   http.Client? httpClientOverride;
 
+  /// No-chunk stall budget for one download stream (v1.33.0
+  /// reporter fix): a half-open connection can sit silent
+  /// forever — `client.send` has a 15-minute timeout but the
+  /// `await for` over the response stream had none, so a stalled
+  /// download hung the BG job at its last reported percent with
+  /// no error and no way out. A gap longer than this is a failed
+  /// download (PackFailure.network, `.part` deleted) instead of
+  /// a hang. The timer restarts on every chunk, so a slow but
+  /// progressing download never trips it. Static (not const) so
+  /// tests can shrink it.
+  static Duration downloadStallTimeout = const Duration(seconds: 60);
+
   /// The honest user-facing line for a [PackFailure] — each reason
   /// names its TRUE cause; only [PackFailure.network] mentions the
   /// internet, because only that one is the user's connection.
@@ -376,6 +488,17 @@ class ModelPackService {
     }
   }
 
+  /// In-flight ensurePack calls, keyed by pack id (v1.33.0
+  /// reporter fix): concurrent callers — first-run prep, a BG
+  /// job, the Engines screen — JOIN the one download instead of
+  /// racing on the same `<name>.part` file. Two `openWrite()`
+  /// handles at independent offsets leave zero-filled holes in
+  /// a right-size file, and that file then aborts the app in
+  /// OrtSession.fromFile. The joined caller waits for the first
+  /// caller's verdict; its own onProgress is not re-reported.
+  final Map<String, Future<bool>> _inFlightEnsures =
+      <String, Future<bool>>{};
+
   /// Downloads any missing files of [packId] and returns true only
   /// when the complete pack is present and sane afterwards. On a
   /// false return, [lastFailure] carries the typed reason.
@@ -388,6 +511,21 @@ class ModelPackService {
   /// behind (downloads land in `<name>.part` first and are renamed
   /// only after the size sanity check passes).
   Future<bool> ensurePack(
+    String packId, {
+    void Function(double progress)? onProgress,
+  }) async {
+    final inFlight = _inFlightEnsures[packId];
+    if (inFlight != null) return inFlight;
+    final future = _ensurePackImpl(packId, onProgress: onProgress);
+    _inFlightEnsures[packId] = future;
+    try {
+      return await future;
+    } finally {
+      _inFlightEnsures.remove(packId);
+    }
+  }
+
+  Future<bool> _ensurePackImpl(
     String packId, {
     void Function(double progress)? onProgress,
   }) async {
@@ -499,7 +637,11 @@ class ModelPackService {
       final IOSink sink = part.openWrite();
       int received = 0;
       try {
-        await for (final chunk in response.stream) {
+        // v1.33.0: the stream has a no-chunk stall budget —
+        // without it a half-open connection hangs this loop
+        // forever at the last reported percent.
+        await for (final chunk
+            in response.stream.timeout(downloadStallTimeout)) {
           received += chunk.length;
           sink.add(chunk);
           if (onFraction != null && total > 0) {
@@ -517,12 +659,28 @@ class ModelPackService {
         await _deleteQuiet(part);
         return PackFailure.incomplete;
       }
+      // v1.33.0: content check BEFORE the rename — a right-size
+      // but corrupt file must never become the target (it would
+      // abort the app in OrtSession.fromFile). [_fileOk] above
+      // already hashed the part once and stamped its sidecar, so
+      // this re-check is a cheap marker read.
+      if (spec.expectedSha256 != null && !await _hashMatches(part, spec)) {
+        await _deleteQuiet(part);
+        await _deleteQuiet(File('${part.path}.sha256'));
+        return PackFailure.incomplete;
+      }
       try {
         if (await target.exists()) await target.delete();
         await part.rename(target.path);
       } catch (_) {
         await _deleteQuiet(part);
         return PackFailure.storage;
+      }
+      // The renamed file is verified — stamp its sidecar so the
+      // next isReady/packFile check is a cheap read, not a re-hash.
+      if (spec.expectedSha256 != null) {
+        await _writeShaMarker(target, spec);
+        await _deleteQuiet(File('${part.path}.sha256'));
       }
       return null;
     } catch (_) {

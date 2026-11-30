@@ -1651,8 +1651,13 @@ class ReelExportService {
           try {
             // Build 13 (point 6): working logo parts replace
             // the cube loop — same frames contract, each part
-            // animating on its own settings.
-            if (preset.logoParts.isNotEmpty) {
+            // animating on its own settings. ANIMATION MODE
+            // (2026-11-30): Cube mode shows the whole logo as
+            // the cube even though parts are defined.
+            if (logoPartsAnimateAsParts(
+              preset.logoParts,
+              preset.logoPartsScene,
+            )) {
               final key = logoLoopCacheKey(
                 logoFile: File(preset.logoPath!),
                 variant: _logoPartsVariant(
@@ -2062,7 +2067,14 @@ class ReelExportService {
           notes.add('Logo overlay failed — exporting without the logo.');
           return null;
         }
-        final key = preset.logoParts.isNotEmpty
+        // ANIMATION MODE (2026-11-30): Cube mode renders the
+        // cube loop even though parts are defined; Front mode
+        // renders the parts frames.
+        final partsAnimate = logoPartsAnimateAsParts(
+          preset.logoParts,
+          preset.logoPartsScene,
+        );
+        final key = partsAnimate
             ? logoLoopCacheKey(
                 logoFile: File(userLogo),
                 variant: _logoPartsVariant(preset, File(userLogo)),
@@ -2072,7 +2084,7 @@ class ReelExportService {
                 variant: _logoCubeVariant(preset),
               );
         final framesDir = Directory(p.join(dir.path, 'logo_loop_$key'));
-        if (preset.logoParts.isNotEmpty) {
+        if (partsAnimate) {
           await LogoPartsService.generatePartsFrames(
             parts: preset.logoParts,
             outDir: framesDir,

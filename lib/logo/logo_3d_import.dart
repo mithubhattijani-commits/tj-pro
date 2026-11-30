@@ -16,10 +16,13 @@
 ///      badges, black letters) join the part of their row band,
 ///      and a big low-saturation element that sticks out past
 ///      its band (e.g. a badge hanging below its panel) becomes
-///      its own part. Circles, cubes, badges — anything made
-///      of pixels — are found the same way, because the method
-///      reads pixels, never shapes. When colour finds fewer
-///      than 2 parts (a one-colour or grey logo) the proven
+///      its own part. Letters of one word join into a single
+///      word part (UTV — not U, T, V as three parts — while
+///      News and HD stay separate parts): the word grouping.
+///      Circles, cubes, badges — anything made of pixels —
+///      are found the same way, because the method reads
+///      pixels, never shapes. When colour finds fewer than
+///      2 parts (a one-colour or grey logo) the proven
 ///      box proposal ([proposeLogoBoxes] — connected regions +
 ///      word rule + container rule) takes over as the fallback.
 ///   3. hands back [LogoPart]s (the app's own parts model, so
@@ -91,6 +94,129 @@ class Logo3dDetectedPart {
   final double share;
 }
 
+/// WORD GROUPING: the letters of one word are separate
+/// connected components (U, T, V) but the user means ONE part
+/// ("UTV" — while "News" and "HD" stay separate parts). The
+/// old word rule only joined small glyphs (≤35% of the
+/// frame), so big display letters were suggested as separate
+/// parts — the "completely different" suggestion.
+///
+/// Two neighbouring parts (left to right) join into one word
+/// when ALL of these hold: they share a text line (vertical
+/// overlap ≥ half the smaller height), their heights are
+/// close (within 25%), the gap between them is tight (≤20%
+/// of their height), and BOTH are letter-like — taller than
+/// wide, and not a solid block (fill ≤ 0.90: a panel or a
+/// badge fills its box, a letter leaves its corners empty).
+/// A row of spaced shapes (circles with wide gaps) fails the
+/// gap test; a strip or badge fails the taller-than-wide
+/// test — so only real word letters group.
+///
+/// [fills] parallels [boxes]: each part's opaque pixels over
+/// its box area. [width]/[height] are the working
+/// resolution — the gap test is done in pixels, because the
+/// boxes are fractions of two different axes (a 12 px gap
+/// in a 300 px-wide image is not the same fraction as a
+/// 48 px height in a 120 px-tall one). Returns groups of
+/// indices (a group of one = a part on its own).
+List<List<int>> _groupWordPartIndices({
+  required List<LogoBox> boxes,
+  required List<double> fills,
+  required int width,
+  required int height,
+}) {
+  // 1. Bands: parts are grouped by text line FIRST — a part
+  // in another band (the NEWS strip below the UTV letters)
+  // must never break the word chain of the band above it.
+  // A part joins a band when it overlaps the band's running
+  // union box vertically by at least half its smaller
+  // height.
+  final byTop = List<int>.generate(boxes.length, (i) => i)
+    ..sort((a, b) => boxes[a].centreY.compareTo(boxes[b].centreY));
+  final bands = <List<int>>[];
+  final bandUnions = <LogoBox>[];
+  for (final i in byTop) {
+    final box = boxes[i];
+    var placed = false;
+    for (var b = 0; b < bands.length; b++) {
+      final union = bandUnions[b];
+      final overlapY =
+          math.min(box.bottom, union.bottom) - math.max(box.y, union.y);
+      if (overlapY >= 0.5 * math.min(box.h, union.h)) {
+        bands[b].add(i);
+        bandUnions[b] = union.union(box);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) {
+      bands.add([i]);
+      bandUnions.add(box);
+    }
+  }
+  // 2. Within each band, left to right: a part joins the
+  // running word when it sits close beside the previous
+  // letter, at a similar height, and both are letter-like.
+  final groups = <List<int>>[];
+  for (final band in bands) {
+    final inBand = [...band]
+      ..sort((a, b) => boxes[a].x.compareTo(boxes[b].x));
+    var current = <int>[];
+    LogoBox? lastBox;
+    double? lastFill;
+    for (final i in inBand) {
+      final box = boxes[i];
+      final fill = fills[i];
+      var joins = false;
+      if (lastBox != null && lastFill != null) {
+        final maxH = math.max(box.h, lastBox.h);
+        // Gap and height in PIXELS (see the doc comment).
+        final gapPx = (box.x - lastBox.right) * width;
+        joins = (maxH - math.min(box.h, lastBox.h)) <= 0.25 * maxH &&
+            gapPx <= 0.20 * maxH * height &&
+            box.h > box.w &&
+            lastBox.h > lastBox.w &&
+            fill <= 0.90 &&
+            lastFill <= 0.90;
+      }
+      if (joins) {
+        current.add(i);
+      } else {
+        if (current.isNotEmpty) groups.add(current);
+        current = [i];
+      }
+      lastBox = box;
+      lastFill = fill;
+    }
+    if (current.isNotEmpty) groups.add(current);
+  }
+  return groups;
+}
+
+/// The fraction of [box]'s area that is opaque in [pixels]
+/// (RGBA at [width]×[height]) — 1.0 is a solid block (a
+/// panel, a badge); a letter leaves its box corners empty.
+double _fillOfBox({
+  required Uint8List pixels,
+  required int width,
+  required int height,
+  required LogoBox box,
+}) {
+  final x0 = (box.x * width).floor().clamp(0, width - 1);
+  final x1 = ((box.x + box.w) * width).ceil().clamp(0, width);
+  final y0 = (box.y * height).floor().clamp(0, height - 1);
+  final y1 = ((box.y + box.h) * height).ceil().clamp(0, height);
+  var opaque = 0;
+  var total = 0;
+  for (var y = y0; y < y1; y++) {
+    for (var x = x0; x < x1; x++) {
+      total++;
+      if (pixels[(y * width + x) * 4 + 3] >= 128) opaque++;
+    }
+  }
+  return total > 0 ? opaque / total : 0;
+}
+
 /// Detects the parts of a logo GENERICALLY from its pixels.
 ///
 /// [rgba] is the logo's raw RGBA (row-major). When
@@ -111,6 +237,10 @@ List<Logo3dDetectedPart> detectLogoParts({
   required int height,
   int maxParts = kLogo3dImportMaxParts,
   double minPeakShare = kLogo3dMinPeakShareDefault,
+  // Border-keying tolerance (the Logo tab's Keying mazbooti
+  // slider drives it through the suggest path; the default
+  // 42 is the exact tolerance detection always used).
+  double keyTolerance = 42,
 }) {
   if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
     return const [];
@@ -147,7 +277,7 @@ List<Logo3dDetectedPart> detectLogoParts({
           rgba: downscale(rgba),
           width: w,
           height: h,
-          tolerance: 42,
+          tolerance: keyTolerance,
         );
   // --- Opaque mask. ---
   final opaque = Uint8List(w * h);
@@ -206,7 +336,7 @@ List<Logo3dDetectedPart> detectLogoParts({
       width: width,
       height: height,
       maxBoxes: cap,
-      keyTolerance: 42,
+      keyTolerance: keyTolerance,
     );
     return boxes;
   }
@@ -215,8 +345,33 @@ List<Logo3dDetectedPart> detectLogoParts({
     List<LogoBox> boxes,
     Uint8List pixels,
   ) {
+    // Word grouping applies to the fallback too: a
+    // one-colour wordmark's letters join into one word part
+    // instead of being suggested letter by letter.
+    var grouped = boxes;
+    if (boxes.length > 1) {
+      final fills = <double>[
+        for (final box in boxes)
+          _fillOfBox(pixels: pixels, width: w, height: h, box: box),
+      ];
+      final groups = _groupWordPartIndices(
+        boxes: boxes,
+        fills: fills,
+        width: w,
+        height: h,
+      );
+      if (groups.length < boxes.length) {
+        grouped = [
+          for (final group in groups)
+            group.fold<LogoBox>(
+              boxes[group.first],
+              (box, i) => box.union(boxes[i]),
+            ),
+        ];
+      }
+    }
     final out = <Logo3dDetectedPart>[];
-    for (final box in boxes) {
+    for (final box in grouped) {
       final crop = cropLogoBoxRgba(
         rgba: pixels,
         width: w,
@@ -542,6 +697,35 @@ List<Logo3dDetectedPart> detectLogoParts({
   }
   if (boxes.length + promotedBoxes.length < 2) {
     return partsFromBoxes(fallbackBoxes(), work);
+  }
+  // WORD GROUPING: letters of one word (U, T, V) become one
+  // word part ("UTV") instead of three letter parts. Fill
+  // comes from the share: pixels over the box's pixel area.
+  final fills = <double>[
+    for (var i = 0; i < boxes.length; i++)
+      shares[i] * opaqueCount / (boxes[i].w * w * boxes[i].h * h),
+  ];
+  final wordGroups = _groupWordPartIndices(
+    boxes: boxes,
+    fills: fills,
+    width: w,
+    height: h,
+  );
+  if (wordGroups.length < boxes.length) {
+    final groupedBoxes = <LogoBox>[];
+    final groupedShares = <double>[];
+    for (final group in wordGroups) {
+      var box = boxes[group.first];
+      var share = 0.0;
+      for (final i in group) {
+        box = box.union(boxes[i]);
+        share += shares[i];
+      }
+      groupedBoxes.add(box);
+      groupedShares.add(share);
+    }
+    boxes = groupedBoxes;
+    shares = groupedShares;
   }
   // Promoted parts join after the merge, above the rest.
   boxes = [...boxes, ...promotedBoxes];

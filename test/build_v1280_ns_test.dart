@@ -350,6 +350,13 @@ void main() {
         findsOneWidget,
       );
 
+      // The buttons sit below the fold in the panel's scroll view
+      // (the explainer + picker grew the section) — scroll them
+      // into view first, like the Remove-key tap below does.
+      await tester.ensureVisible(
+        find.byKey(const Key('reporterKeyAutoButton')),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.byKey(const Key('reporterKeyAutoButton')));
       // The key chain does REAL file IO + image decoding
       // started from a tap (fake zone): it only progresses
@@ -391,6 +398,61 @@ void main() {
       await _frames(tester);
       expect(project.reporterKeyColor, isNull);
       expect(project.reporterPhotoPath, photo.path);
+      expect(tester.takeException(), isNull);
+      await tester.pump(const Duration(seconds: 10));
+    });
+
+    testWidgets('Reporter: colour picker swatches key the chosen colour',
+        (tester) async {
+      final photo = reporterPng;
+      final project = NewsProject.create()
+        ..reporterPhotoPath = photo.path
+        ..reporterKeySourcePath = photo.path;
+      await _pumpMaker(tester, project: project);
+
+      await _openTool(tester, 'reporter');
+      await _openSection(tester, 'background');
+      // The picker: six swatches + the rainbow hue slider.
+      expect(
+        find.byKey(Key('reporterKeySwatch-${0xFF00B140}')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(Key('reporterKeySwatch-${0xFF0047BB}')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('reporterKeyHueSlider')),
+        findsOneWidget,
+      );
+
+      // Tap the GREEN swatch: the green background is keyed
+      // out — same result as the auto-detect, but the colour
+      // came from the picker, not the detector. The swatches
+      // sit below the fold — scroll them into view first.
+      await tester.ensureVisible(
+        find.byKey(Key('reporterKeySwatch-${0xFF00B140}')),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(
+        find.byKey(Key('reporterKeySwatch-${0xFF00B140}')),
+      );
+      for (var i = 0; i < 40 && project.reporterKeyColor == null; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await _frames(tester);
+      expect(project.reporterKeyColor, 0xFF00B140);
+      expect(project.reporterPhotoPath, isNot(photo.path));
+      final keyed = await tester.runAsync(
+        () => LogoKeyService.decodeImageFile(
+          File(project.reporterPhotoPath!),
+        ),
+      );
+      expect(keyed, isNotNull);
+      expect(keyed!.rgba[3], 0, reason: 'corner = keyed-out green');
       expect(tester.takeException(), isNull);
       await tester.pump(const Duration(seconds: 10));
     });

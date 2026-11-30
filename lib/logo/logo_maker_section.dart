@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../news/logo_parts.dart';
+import '../news/widgets/rotating_logo.dart';
 import '../services/logo_clip_export_service.dart';
 import '../services/pricing_service.dart';
 import '../widgets/tool_guide.dart';
@@ -1740,6 +1741,20 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
             // the depth-styled logo.
             final importedParts = _importedParts;
             if (importedParts != null && importedParts.isNotEmpty) {
+              // ANIMATION MODE (2026-11-30): Cube mode shows
+              // the whole imported logo as the rotating 3D
+              // cube instead of the parts animation.
+              if (_importedScene.animationMode == kLogoAnimModeCube) {
+                final side = paintSize.width < paintSize.height
+                    ? paintSize.width
+                    : paintSize.height;
+                return Center(
+                  child: LogoCubeView(
+                    logoPath: importedParts.first.sourcePath,
+                    size: side * 0.9,
+                  ),
+                );
+              }
               return AnimatedBuilder(
                 animation: _partsLoopController,
                 builder: (BuildContext context, Widget? child) {
@@ -2625,6 +2640,9 @@ class _LogoMakerSectionState extends State<LogoMakerSection>
                       : Logo3dPartsPanel(
                           parts: _importedParts!,
                           detected: _importedDetected,
+                          scene: _importedScene,
+                          onSceneChanged: (scene) =>
+                              setState(() => _importedScene = scene),
                           onPartsChanged: (parts) => setState(
                             () => _importedParts = parts,
                           ),

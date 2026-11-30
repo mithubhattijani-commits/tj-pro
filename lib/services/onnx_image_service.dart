@@ -466,35 +466,69 @@ class OnnxImageService {
         height: input.height,
         interpolation: img.Interpolation.linear,
       );
-      final img.Image out = img.Image(
-        width: input.width,
-        height: input.height,
-        numChannels: 4,
-      );
-      for (int y = 0; y < input.height; y++) {
-        for (int x = 0; x < input.width; x++) {
-          final img.Pixel px = input.getPixel(x, y);
-          final int r = px.r.toInt().clamp(0, 255);
-          final int g = px.g.toInt().clamp(0, 255);
-          int b = px.b.toInt().clamp(0, 255);
-          final int a =
-              matteFull.getPixel(x, y).r.toInt().clamp(0, 255);
-          // Despill: on semi-transparent edge pixels, pull a dominant
-          // blue channel back toward max(r, g) in proportion to the
-          // transparency (the battery's bright-blue fringe fix).
-          if (a < 255) {
-            final int maxRg = math.max(r, g);
-            if (b > maxRg) {
-              b = maxRg + ((b - maxRg) * (a / 255.0)).round();
-            }
-          }
-          out.setPixelRgba(x, y, r, g, b, a);
-        }
-      }
-      return out;
+      return reporterDespillCutout(input, matteFull);
     } catch (_) {
       return null;
     }
+  }
+
+  /// The matte composite as a pure function over raw bytes — the
+  /// same math as the old per-pixel loop in
+  /// [alphaMatteWithModelSync] (alpha from the matte's R channel
+  /// + the blue-fringe despill), but over [Image.getBytes]
+  /// buffers instead of getPixel/setPixelRgba per pixel. The old
+  /// loop did ~3.1M getPixel + setPixelRgba calls on a 2048 px
+  /// photo (tens of seconds) — that is the long "stuck at 100%
+  /// downloading" window the user saw after the model was already
+  /// there. The bulk form is byte-identical (pinned by
+  /// reporter_bg_crash_fix2_test.dart, which runs the old loop as
+  /// the reference). 16-bit inputs are normalised to uint8 first
+  /// (camera photos are uint8; the old loop's clamp did the same).
+  static img.Image reporterDespillCutout(
+    img.Image input,
+    img.Image matteFull,
+  ) {
+    final img.Image src = input.format == img.Format.uint8
+        ? input
+        : input.convert(format: img.Format.uint8);
+    final img.Image matte = matteFull.format == img.Format.uint8
+        ? matteFull
+        : matteFull.convert(format: img.Format.uint8);
+    final int w = src.width;
+    final int h = src.height;
+    final int inCh = src.numChannels;
+    final int mCh = matte.numChannels;
+    final Uint8List inBytes = src.getBytes();
+    final Uint8List mBytes = matte.getBytes();
+    final Uint8List outBytes = Uint8List(w * h * 4);
+    for (int i = 0; i < w * h; i++) {
+      final int ii = i * inCh;
+      final int r = inCh == 1 ? inBytes[i] : inBytes[ii];
+      final int g = inCh == 1 ? inBytes[i] : inBytes[ii + 1];
+      int b = inCh == 1 ? inBytes[i] : inBytes[ii + 2];
+      final int a = mCh == 1 ? mBytes[i] : mBytes[i * mCh];
+      // Despill: on semi-transparent edge pixels, pull a dominant
+      // blue channel back toward max(r, g) in proportion to the
+      // transparency (the battery's bright-blue fringe fix).
+      if (a < 255) {
+        final int maxRg = r > g ? r : g;
+        if (b > maxRg) {
+          b = maxRg + ((b - maxRg) * (a / 255.0)).round();
+        }
+      }
+      final int o = i * 4;
+      outBytes[o] = r;
+      outBytes[o + 1] = g;
+      outBytes[o + 2] = b;
+      outBytes[o + 3] = a;
+    }
+    return img.Image.fromBytes(
+      width: w,
+      height: h,
+      bytes: outBytes.buffer,
+      numChannels: 4,
+      order: img.ChannelOrder.rgba,
+    );
   }
 
   /// 1 px erosion (3x3 minimum) of a single-channel float map.

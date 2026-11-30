@@ -33,8 +33,6 @@ import 'package:path_provider/path_provider.dart';
 import '../../live/parity_template.dart';
 import '../../services/model_pack_service.dart';
 import '../../services/onnx_image_service.dart';
-import '../../services/photo_pipeline.dart' show compositeMatteAlphaBytes;
-
 
 /// Gold of the template furniture (#F5C542) — the photo border
 /// and the plate's edge.
@@ -372,36 +370,6 @@ class ReporterBgException implements Exception {
 /// the pack download (async I/O with progress) and the model
 /// file lookup stay on the calling isolate.
 
-/// Pure composite: the photo's RGB with the matted image's
-/// alpha — byte-for-byte the semantics photo_pipeline's
-/// applyAlphaMatte has always applied (alpha channel wins; if
-/// a matte ever arrives with alpha pinned at 255 everywhere,
-/// its red channel is the matte). Synchronous + top-level so
-/// the isolate job and the host tests run the same code.
-img.Image reporterCutoutFromMatte(img.Image photo, img.Image matted) {
-  final m = matted.width == photo.width && matted.height == photo.height
-      ? matted
-      : img.copyResize(
-          matted,
-          width: photo.width,
-          height: photo.height,
-          interpolation: img.Interpolation.linear,
-        );
-  final rgba = photo.convert(numChannels: 4);
-  final bytes = rgba.getBytes(order: img.ChannelOrder.rgba);
-  final mBytes = m.convert(numChannels: 4).getBytes(
-        order: img.ChannelOrder.rgba,
-      );
-  final out = compositeMatteAlphaBytes(bytes, mBytes);
-  return img.Image.fromBytes(
-    width: photo.width,
-    height: photo.height,
-    bytes: out.buffer,
-    numChannels: 4,
-    order: img.ChannelOrder.rgba,
-  );
-}
-
 /// Pure replace composite: the cutout over a solid [colorArgb]
 /// canvas OR over [bg] cover-fitted into the photo's frame —
 /// the exact geometry the old on-thread path used.
@@ -542,16 +510,32 @@ Uint8List? reporterBgIsolateJob(List<dynamic> args) {
 /// run the isolate job with a hard timeout, write the result.
 /// Every failure is a [ReporterBgException] with the TRUE
 /// reason; nothing here can block the UI thread.
+///
+/// v1.33.0 reporter fix — two status lies fixed:
+///  * When the pack is already downloaded, [onProgress] is NOT
+///    forwarded into ensurePack: its isReady fast path calls
+///    onProgress(1.0), which painted "Downloading the AI model —
+///    100%…" for a download that never happened — and that stale
+///    label then stayed frozen through the whole (slow) matte
+///    phase. With a ready pack there is no download to report.
+///  * [onDownloadComplete] fires once the pack is ensured (and
+///    before the isolate job starts) so the caller can switch
+///    the status line to the matte phase ("Background is being
+///    removed…" / "Changing the background…") instead of leaving
+///    the last download percent on screen.
 Future<String> _reporterBgRun(
   String photoPath, {
   required String mode,
   int? colorArgb,
   String? bgImagePath,
   void Function(double progress)? onProgress,
+  void Function()? onDownloadComplete,
 }) async {
+  final alreadyReady =
+      await ModelPackService.instance.isReady('birefnet_fp16');
   final ready = await ModelPackService.instance.ensurePack(
     'birefnet_fp16',
-    onProgress: onProgress,
+    onProgress: alreadyReady ? null : onProgress,
   );
   if (!ready) {
     throw ReporterBgException(
@@ -560,6 +544,7 @@ Future<String> _reporterBgRun(
       ),
     );
   }
+  onDownloadComplete?.call();
   final model = await ModelPackService.instance.packFile(
     'birefnet_fp16',
     'model_fp16.onnx',
@@ -604,8 +589,14 @@ Future<String> _reporterBgRun(
 Future<String> reporterRemoveBackground(
   String photoPath, {
   void Function(double progress)? onProgress,
+  void Function()? onDownloadComplete,
 }) {
-  return _reporterBgRun(photoPath, mode: 'remove', onProgress: onProgress);
+  return _reporterBgRun(
+    photoPath,
+    mode: 'remove',
+    onProgress: onProgress,
+    onDownloadComplete: onDownloadComplete,
+  );
 }
 
 /// BG Replace: the matted subject composited over a solid
@@ -616,6 +607,7 @@ Future<String> reporterReplaceBackground(
   int? colorArgb,
   String? bgImagePath,
   void Function(double progress)? onProgress,
+  void Function()? onDownloadComplete,
 }) {
   if (colorArgb == null && bgImagePath == null) {
     throw ReporterBgException('Choose a background colour or photo.');
@@ -626,5 +618,6 @@ Future<String> reporterReplaceBackground(
     colorArgb: colorArgb,
     bgImagePath: bgImagePath,
     onProgress: onProgress,
+    onDownloadComplete: onDownloadComplete,
   );
 }

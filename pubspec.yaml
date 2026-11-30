@@ -51,6 +51,11 @@ dependencies:
   # News Studio (v1): Gemini voiceover goes through the Nigraan TTS proxy
   # (see lib/services/gemini_voice_service.dart). No `http` before this.
   http: ^1.2.0
+  # v1.33.0 reporter fix: SHA-256 content check for the BiRefNet
+  # model (ModelPackService) — pure Dart, no native code, so a
+  # Shorebird patch can carry it. Already in pubspec.lock (3.0.7)
+  # as a transitive dep; promoted to direct.
+  crypto: ^3.0.0
   share_plus: ^13.3.1
   google_mlkit_translation: ^0.15.1
   # News Studio v1 — Login + Coins track (Magic Box pattern):

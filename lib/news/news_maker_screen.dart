@@ -262,6 +262,12 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   bool _reporterKeyPickArmed = false;
   Size? _reporterKeySourceSize;
 
+  /// v1.33.0 (user ask): the manual chroma colour PICKER's
+  /// selected colour — the swatches + the rainbow slider edit
+  /// this; tapping a swatch (or releasing the slider) keys THIS
+  /// colour out of the background. Defaults to chroma green.
+  int _reporterKeyPickerColor = 0xFF00B140;
+
   GeminiVoice _voice = GeminiVoice.aoede;
 
   /// v1.5.0 (#19): the ONE unified voice selection — a StudioVoice
@@ -7230,6 +7236,105 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ],
         ),
         const SizedBox(height: 6),
+        // MANUAL COUNT (v1.33.0): the user picks how many
+        // parts the logo should have — auto-detect proposes,
+        // the user disposes. Fewer merges the closest pair,
+        // more splits the biggest part. Works on the
+        // suggested parts AND on hand-drawn boxes.
+        Row(
+          children: [
+            const Text(
+              'Parts:',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            IconButton(
+              key: const Key('logoPartsCountMinus'),
+              icon: const Icon(Icons.remove, size: 18),
+              tooltip: 'Fewer parts (merge closest)',
+              onPressed: parts.isEmpty || parts.length <= 1
+                  ? null
+                  : () => _setLogoPartsCount(preset, parts.length - 1),
+            ),
+            Text(
+              '${parts.length}',
+              key: const Key('logoPartsCountLabel'),
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            IconButton(
+              key: const Key('logoPartsCountPlus'),
+              icon: const Icon(Icons.add, size: 18),
+              tooltip: 'More parts (split biggest)',
+              onPressed: parts.isEmpty || parts.length >= 12
+                  ? null
+                  : () => _setLogoPartsCount(preset, parts.length + 1),
+            ),
+            const Expanded(
+              child: Text(
+                'Auto-detect proposes — set the count yourself.',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        // ANIMATION MODE (2026-11-30): AFTER the parts are
+        // set, the user chooses how the logo animates — the
+        // whole logo as the 3D cube, or from the front with
+        // the parts turning one by one (each part flipping
+        // up/down in its own turn). Only when parts exist.
+        if (parts.isNotEmpty) ...[
+          Row(
+            children: [
+              const Text(
+                'Animation:',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(width: 8),
+              // The chips flow inside the Expanded, so the row
+              // never overflows on a narrow phone. Three
+              // choices: Cube (whole logo as the cube), Front
+              // (parts one by one, up/down), Ek saath (all
+              // parts on their own settings at once — the
+              // Builds 1–3 animation).
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final (mode, label, key)
+                        in <(String, String, String)>[
+                      (kLogoAnimModeCube, 'Cube', 'logoAnimModeCube'),
+                      (kLogoAnimModeFront, 'Front', 'logoAnimModeFront'),
+                      (kLogoAnimModeAll, 'Ek saath', 'logoAnimModeAll'),
+                    ])
+                      ChoiceChip(
+                        key: Key(key),
+                        visualDensity: VisualDensity.compact,
+                        label: Text(label),
+                        selected:
+                            preset.logoPartsScene.animationMode == mode,
+                        onSelected: (_) => setState(
+                          () => preset.logoPartsScene = preset.logoPartsScene
+                              .copyWith(animationMode: mode),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          const Text(
+            'Cube: poora logo cube ki tarah ghoome. Front: logo '
+            'saamne rahe, har hissa ek ek kar ke upar/neeche ghoome. '
+            'Ek saath: sab hissay ek saath apni apni setting par '
+            'ghoomein (purana style).',
+            style: TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+          const SizedBox(height: 6),
+        ],
         Text(
           _partsDrawMode
               ? 'Preview par ungli ghaseet kar box banayein — chorhte hi '
@@ -7428,6 +7533,51 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               onChanged: (v) =>
                   _updatePartAt(preset, i, (e) => e.copyWith(rotate: v)),
             ),
+          ],
+        ),
+        // TILT (v1.33.0 fix): the part's FIXED angle — each
+        // part can sit at its own angle (UTV straight, News
+        // tilted 15°, HD tilted −10°); a spinning part spins
+        // around its tilt. Same control as the Logo Maker's
+        // parts panel (Rotate row).
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Text(
+              'Tilt: ${part.angleOffsetDeg.round()}°',
+              style: const TextStyle(fontSize: 12),
+            ),
+            Expanded(
+              child: Slider(
+                key: Key('logoPartTilt-$i'),
+                value: part.angleOffsetDeg,
+                min: -180,
+                max: 180,
+                divisions: 72,
+                label: '${part.angleOffsetDeg.round()}°',
+                onChanged: (v) => _updatePartAt(
+                  preset,
+                  i,
+                  (e) => e.copyWith(angleOffsetDeg: v),
+                ),
+              ),
+            ),
+          ],
+        ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final p in [0.0, 90.0, 180.0])
+              ActionChip(
+                key: Key('logoPartTiltPreset-$i-${p.toInt()}'),
+                label: Text('${p.toInt()}°'),
+                onPressed: () => _updatePartAt(
+                  preset,
+                  i,
+                  (e) => e.copyWith(angleOffsetDeg: p),
+                ),
+              ),
           ],
         ),
         // ANDAAZ (Option 20, Build 2): Poora chakkar ya
@@ -8351,6 +8501,20 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     }
   }
 
+  /// Manual part count (v1.33.0): the user picks the number
+  /// of parts — [adjustLogoPartsToCount] merges the closest
+  /// pair or splits the biggest part. The selection falls
+  /// back to the first part when the chosen one was merged
+  /// away.
+  void _setLogoPartsCount(ChannelPreset preset, int count) {
+    setState(() {
+      preset.logoParts = adjustLogoPartsToCount(preset.logoParts, count);
+      _selectedPartId = preset.logoParts.isEmpty
+          ? null
+          : preset.logoParts.first.id;
+    });
+  }
+
   /// Point #20: the Logo Parts save button label follows the
   /// remote price (price_logo_parts_save, fallback 300).
   String _logoPartsSaveButtonLabel() {
@@ -8683,8 +8847,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   }
 
   /// Point 6: renders the configured animated logo BY ITSELF on
-  /// a green screen (parts when configured, else the cube) and
-  /// saves the MP4 to the gallery.
+  /// a green screen (parts when configured in Front mode,
+  /// else the cube) and saves the MP4 to the gallery.
   Future<void> _exportPermanentLogo() async {
     final preset = _preset;
     if (preset == null) return;
@@ -8705,7 +8869,12 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       final framesDir = Directory(p.join(dir.path, 'frames'));
       final outFile = p.join(dir.path, 'permanent_logo.mp4');
       final String command;
-      if (preset.logoParts.isNotEmpty) {
+      // ANIMATION MODE (2026-11-30): Cube mode exports the
+      // cube loop even though parts are defined.
+      if (logoPartsAnimateAsParts(
+        preset.logoParts,
+        preset.logoPartsScene,
+      )) {
         await LogoPartsService.generatePartsFrames(
           parts: preset.logoParts,
           outDir: framesDir,
@@ -9657,6 +9826,34 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                       ),
                     ],
                   ),
+                  // v1.33.0 reporter fix (user ask): the MANUAL
+                  // chroma route, first — a solid green/blue
+                  // background needs NO AI model at all, so it
+                  // never touches the model download that was
+                  // stuck/crashing. Jumps to the Background
+                  // section, where the colour is picked (or
+                  // auto-detected) and keyed out. The AI BG
+                  // Remove stays for non-solid backgrounds.
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    key: const Key('reporterChromaButton'),
+                    onPressed: _reporterBusy
+                        ? null
+                        : () {
+                            final i = _nsBarSections.indexWhere(
+                              (s) => s.$1 == 'background',
+                            );
+                            if (i < 0) return;
+                            setState(() => _nsSectionSel = i);
+                          },
+                    icon: const Icon(Icons.colorize, size: 18),
+                    label: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        'Solid background? Remove by colour — no download',
+                      ),
+                    ),
+                  ),
                 ],
               ],
             ),
@@ -9786,6 +9983,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                     project.reporterKeySourcePath = null;
                     project.reporterKeyColor = null;
                     _reporterKeyPickArmed = false;
+                    _reporterKeyPickerColor = 0xFF00B140;
                     _reporterStatus = '';
                     _reporterShowBgChoices = false;
                   });
@@ -9863,8 +10061,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       project.reporterKeySourcePath = copied;
       project.reporterKeyColor = null;
       _reporterKeyPickArmed = false;
-      _reporterStatus = 'Photo placed — in the block preview '
-          'has come opposite the logo.';
+      _reporterKeyPickerColor = 0xFF00B140;
+      _reporterStatus = 'Photo placed — it shows in the preview, '
+          'opposite the logo.';
     });
     _scheduleSave();
   }
@@ -9900,6 +10099,13 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       final out = await reporterRemoveBackground(
         photo,
         onProgress: _setReporterProgress,
+        onDownloadComplete: () {
+          if (mounted) {
+            setState(
+              () => _reporterStatus = 'Background is being removed…',
+            );
+          }
+        },
       );
       if (!mounted) return;
       setState(() {
@@ -9932,6 +10138,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         photo,
         colorArgb: argb,
         onProgress: _setReporterProgress,
+        onDownloadComplete: () {
+          if (mounted) {
+            setState(() => _reporterStatus = 'Changing the background…');
+          }
+        },
       );
       if (!mounted) return;
       setState(() {
@@ -9967,6 +10178,13 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         photo,
         bgImagePath: picked.first.path!,
         onProgress: _setReporterProgress,
+        onDownloadComplete: () {
+          if (mounted) {
+            setState(
+              () => _reporterStatus = 'Applying the background photo…',
+            );
+          }
+        },
       );
       if (!mounted) return;
       setState(() {
@@ -10014,7 +10232,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                   'can be keyed out here.'
               : 'For a photo on a SOLID background (like a '
                   'green screen): detect the colour automatically, '
-                  'or pick it off the photo yourself.',
+                  'or pick it off the photo yourself. No AI model '
+                  'download — the background is keyed out by '
+                  'colour alone.',
           style: const TextStyle(color: Colors.grey, fontSize: 12),
         ),
         if (_reporterBusy) ...[
@@ -10094,7 +10314,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 key: const Key('reporterKeyAutoButton'),
                 onPressed: _reporterBusy ? null : _autoKeyReporter,
                 icon: const Icon(Icons.auto_fix_high, size: 17),
-                label: const Text('Auto remove (chroma)'),
+                label: const Text('Remove solid colour'),
               ),
               OutlinedButton.icon(
                 key: const Key('reporterKeyPickButton'),
@@ -10139,6 +10359,112 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                   icon: const Icon(Icons.undo, size: 17),
                   label: const Text('Remove key'),
                 ),
+            ],
+          ),
+          // v1.33.0 (user ask): the colour PICKER — choose the
+          // background colour yourself and key it out. A tap on
+          // a swatch applies that colour at once; the rainbow
+          // slider picks any other colour (applied on release).
+          // Same manual chroma path as the eyedropper above —
+          // the colour comes from the picker instead of the
+          // photo — and still no AI model, no download.
+          const SizedBox(height: 10),
+          const Text(
+            'Key colour — tap one to remove it:',
+            style: TextStyle(color: Colors.grey, fontSize: 12),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              for (final argb in const <int>[
+                0xFF00B140, // Green (chroma)
+                0xFF0047BB, // Blue (chroma)
+                0xFFFFFFFF, // White
+                0xFF000000, // Black
+                0xFFD32F2F, // Red
+                0xFFFFC800, // Yellow
+              ])
+                GestureDetector(
+                  key: Key('reporterKeySwatch-$argb'),
+                  onTap: _reporterBusy
+                      ? null
+                      : () {
+                          setState(
+                            () => _reporterKeyPickerColor = argb,
+                          );
+                          _applyReporterKey(
+                            argb,
+                            project.reporterKeyTolerance,
+                          );
+                        },
+                  child: Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 3),
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: Color(argb),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: _reporterKeyPickerColor == argb
+                            ? const Color(0xFFFFC800)
+                            : Colors.grey,
+                        width: _reporterKeyPickerColor == argb ? 3 : 1,
+                      ),
+                    ),
+                  ),
+                ),
+              const SizedBox(width: 8),
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: Color(_reporterKeyPickerColor),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white24),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                LogoKeyService.displayHex(_reporterKeyPickerColor),
+                style: const TextStyle(fontSize: 12.5),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              const Text(
+                'Custom colour',
+                style: TextStyle(color: Colors.grey, fontSize: 12),
+              ),
+              Expanded(
+                child: Slider(
+                  key: const Key('reporterKeyHueSlider'),
+                  value: HSVColor.fromColor(
+                    Color(_reporterKeyPickerColor),
+                  ).hue,
+                  min: 0,
+                  max: 360,
+                  onChanged: _reporterBusy
+                      ? null
+                      : (v) {
+                          setState(() {
+                            _reporterKeyPickerColor =
+                                HSVColor.fromAHSV(1, v, 0.85, 1)
+                                    .toColor()
+                                    .toARGB32();
+                          });
+                        },
+                  onChangeEnd: _reporterBusy
+                      ? null
+                      : (v) {
+                          _applyReporterKey(
+                            _reporterKeyPickerColor,
+                            project.reporterKeyTolerance,
+                          );
+                        },
+                ),
+              ),
             ],
           ),
           if (_reporterKeyPickArmed && sourcePath != null) ...[
@@ -10255,9 +10581,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     }
   }
 
-  /// Point #43: the reporter chroma AUTO path — border
+  /// Point #43: the reporter chroma one-tap path — border
   /// detection on the un-keyed source (the still-image twin of
-  /// the logo video's pick-time detection).
+  /// the logo video's pick-time detection). No AI model is
+  /// involved: a solid background is keyed out by colour alone,
+  /// so this never touches the model download.
   Future<void> _autoKeyReporter() async {
     final project = _project;
     if (project == null || _reporterBusy) return;
