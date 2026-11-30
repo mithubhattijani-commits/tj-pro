@@ -12,6 +12,7 @@
 // round-trips and the screen wiring. Actual 4K timing / ExoPlayer
 // playback need a real device (Phase 10).
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -20,7 +21,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:tj_pro/news/channel_preset.dart';
-import 'package:tj_pro/news/export_screen.dart';
+import 'package:tj_pro/news/widgets/export_panel.dart';
 import 'package:tj_pro/news/news_analysis.dart';
 import 'package:tj_pro/news/news_project.dart';
 import 'package:tj_pro/news/project_handoff.dart';
@@ -28,6 +29,7 @@ import 'package:tj_pro/news/widgets/draft_recovery_card.dart';
 import 'package:tj_pro/services/coin_service.dart';
 import 'package:tj_pro/services/export_settings.dart';
 import 'package:tj_pro/services/ffmpeg_service.dart';
+import 'package:tj_pro/services/news_export_manager.dart';
 import 'package:tj_pro/services/poster_export_service.dart';
 import 'package:tj_pro/services/project_recovery.dart';
 import 'package:tj_pro/services/reel_export_service.dart';
@@ -485,7 +487,7 @@ void main() {
     });
   });
 
-  group('ExportScreen widget — real settings + size + retry', () {
+  group('ExportPanel widget — real settings + size + retry', () {
     testWidgets('shows estimate, quality switch changes it for real',
         (tester) async {
       final project = NewsProject(
@@ -493,11 +495,27 @@ void main() {
         voiceoverDurationSec: 42,
         templateKind: 'nigraanFinal',
       );
+      // Bug 5: the ExportScreen page is gone — the same form now
+      // lives in ExportPanelContent (+ ExportPosterContent),
+      // wrapped in a scroll view here, like the Maker panel's own
+      // scroll host.
       await tester.pumpWidget(
         MaterialApp(
-          home: ExportScreen(
-            project: project,
-            preset: ChannelPreset.nigraanTv(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Column(
+                children: [
+                  ExportPanelContent(
+                    project: project,
+                    preset: ChannelPreset.nigraanTv(),
+                  ),
+                  ExportPosterContent(
+                    project: project,
+                    preset: ChannelPreset.nigraanTv(),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       );
@@ -542,9 +560,13 @@ void main() {
       );
       await tester.pumpWidget(
         MaterialApp(
-          home: ExportScreen(
-            project: project,
-            preset: ChannelPreset.nigraanTv(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ExportPanelContent(
+                project: project,
+                preset: ChannelPreset.nigraanTv(),
+              ),
+            ),
           ),
         ),
       );
@@ -557,13 +579,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      // Build 7 (v1.5.9) repair: tapping Export now also fires
-      // the alongside-export ads (v1.2.0) — UnityAdsService.init
-      // waits on a 10-second SDK timeout that stays pending in
-      // the fake-async zone and fails the test at teardown.
-      // Advance past it; the export's own failure flow is
-      // unaffected (it never waits on the ads).
-      await tester.pump(const Duration(seconds: 11));
+      await tester.pump(const Duration(seconds: 1));
       // The failure UI is below the fold — scroll it into view.
       await tester.scrollUntilVisible(
         find.byKey(const Key('retryExportButton')),
@@ -583,9 +599,13 @@ void main() {
       );
       await tester.pumpWidget(
         MaterialApp(
-          home: ExportScreen(
-            project: project,
-            preset: ChannelPreset.nigraanTv(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ExportPanelContent(
+                project: project,
+                preset: ChannelPreset.nigraanTv(),
+              ),
+            ),
           ),
         ),
       );
@@ -594,6 +614,232 @@ void main() {
         find.textContaining('duration unknown'),
         findsOneWidget,
       );
+    });
+  });
+
+  group('NewsExportManager (Bug 2) — pop-safe, single-flight, cancelled',
+      () {
+    final manager = NewsExportManager.instance;
+
+    tearDown(() {
+      manager.debugReset();
+    });
+
+    /// Pumps a home screen with a button that pushes the export
+    /// panel as its own route, so the test can pop mid-export.
+    Future<void> pushPanel(
+      WidgetTester tester,
+      NewsProject project,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: TextButton(
+                  key: const Key('openPanelButton'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => Scaffold(
+                        body: SingleChildScrollView(
+                          child: ExportPanelContent(
+                            project: project,
+                            preset: ChannelPreset.nigraanTv(),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  child: const Text('Open panel'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('openPanelButton')));
+      // Settle the 300 ms route transition. Manual pumps leave
+      // it part-done (the page stays shifted right, so the narrow
+      // Cancel button sits off-screen and taps miss it while the
+      // wide Export button still gets hit — a misleading
+      // half-pass); pumpAndSettle runs it to completion.
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('pop mid-export does not kill it; re-push shows success',
+        (tester) async {
+      final completer = Completer<ReelExportResult>();
+      var runnerCalls = 0;
+      manager.debugSetRunner(({
+        required project,
+        required preset,
+        required settings,
+        required isCancelled,
+        required onProgress,
+        required onStep,
+      }) {
+        runnerCalls++;
+        onStep('Exporting…');
+        return completer.future;
+      });
+      final outPath = await tester.runAsync<String>(() async {
+        // Real dart:io inside a testWidgets body never completes
+        // under the FakeAsync clock — runAsync escapes to the real
+        // zone for the temp file.
+        final d =
+            await Directory.systemTemp.createTemp('tj_pro_mgr_pop_');
+        final f = File('${d.path}/reel.mp4');
+        await f.writeAsString('fake-mp4');
+        return f.path;
+      });
+      final outFile = File(outPath!);
+      final project = NewsProject(
+        id: 'mgr-pop',
+        voiceoverDurationSec: 10,
+        templateKind: 'nigraanFinal',
+      );
+      await pushPanel(tester, project);
+      await tester.tap(find.byKey(const Key('startExportButton')));
+      await tester.pump();
+      expect(manager.isRunning, isTrue);
+      expect(find.byKey(const Key('cancelExportButton')), findsOneWidget);
+      // Pop mid-export: the export must survive the pop.
+      // (No AppBar/back button on the pushed route, so pop the
+      // Navigator directly instead of tester.pageBack(); settle
+      // the pop transition with pumpAndSettle — manual pumps
+      // leave the outgoing page covering the home button.)
+      tester.state<NavigatorState>(find.byType(Navigator)).pop();
+      await tester.pumpAndSettle();
+      expect(manager.isRunning, isTrue);
+      expect(runnerCalls, 1);
+      // The export finishes while no UI is attached.
+      completer.complete(
+        ReelExportResult(success: true, outputPath: outFile.path),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(manager.isRunning, isFalse);
+      expect(manager.lastResult.value?.success, isTrue);
+      // Re-push: the finished state re-attaches (Open/Share, no
+      // Retry, no failure). Settle the push transition first.
+      await tester.tap(find.byKey(const Key('openPanelButton')));
+      await tester.pumpAndSettle();
+      expect(find.text('Export complete'), findsOneWidget);
+      expect(find.byKey(const Key('openExportedButton')), findsOneWidget);
+      expect(find.byKey(const Key('shareExportedButton')), findsOneWidget);
+      expect(find.byKey(const Key('retryExportButton')), findsNothing);
+    });
+
+    testWidgets('retry while running does not kill run 1 (single-flight)',
+        (tester) async {
+      final completer = Completer<ReelExportResult>();
+      var runnerCalls = 0;
+      manager.debugSetRunner(({
+        required project,
+        required preset,
+        required settings,
+        required isCancelled,
+        required onProgress,
+        required onStep,
+      }) {
+        runnerCalls++;
+        return completer.future;
+      });
+      final project = NewsProject(
+        id: 'mgr-single',
+        voiceoverDurationSec: 10,
+        templateKind: 'nigraanFinal',
+      );
+      await pushPanel(tester, project);
+      await tester.tap(find.byKey(const Key('startExportButton')));
+      await tester.pump();
+      expect(manager.isRunning, isTrue);
+      expect(runnerCalls, 1);
+      expect(FfmpegService.newsExportRunning, isTrue);
+      // A second start (same project — the retry path) returns
+      // the SAME in-flight future; the runner is not called again.
+      final second = manager.startExport(
+        project: project,
+        preset: ChannelPreset.nigraanTv(),
+        settings: const ExportSettings(),
+      );
+      expect(identical(second, manager.inFlight), isTrue);
+      expect(runnerCalls, 1);
+      // A different project also waits behind the same future.
+      final other = manager.startExport(
+        project: NewsProject(id: 'mgr-other'),
+        preset: ChannelPreset.nigraanTv(),
+        settings: const ExportSettings(),
+      );
+      expect(identical(other, manager.inFlight), isTrue);
+      expect(runnerCalls, 1);
+      completer.complete(
+        const ReelExportResult(
+          success: false,
+          error: 'Boom',
+          failedStep: 'Export',
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(manager.isRunning, isFalse);
+      expect(FfmpegService.newsExportRunning, isFalse);
+      expect(runnerCalls, 1);
+      // The panel shows run 1's own failure — it was never killed.
+      expect(find.textContaining('Boom'), findsOneWidget);
+      expect(find.byKey(const Key('retryExportButton')), findsOneWidget);
+    });
+
+    testWidgets('a killed stage reports cancelled, not a generic failure',
+        (tester) async {
+      // Fake runner mimicking what exportReel now produces when a
+      // stage's FfmpegResult reports cancelled: it waits for the
+      // cancel flag, then returns the cancelled result (never a
+      // generic 'Clip 1 could not be prepared…' failure).
+      manager.debugSetRunner(({
+        required project,
+        required preset,
+        required settings,
+        required isCancelled,
+        required onProgress,
+        required onStep,
+      }) async {
+        for (var i = 0; i < 50 && !isCancelled(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        if (isCancelled()) {
+          return const ReelExportResult(
+            success: false,
+            error: 'Export cancelled.',
+            failedStep: 'Export (cancel)',
+          );
+        }
+        return const ReelExportResult(
+          success: true,
+          outputPath: '/tmp/never.mp4',
+        );
+      });
+      final project = NewsProject(
+        id: 'mgr-cancel',
+        voiceoverDurationSec: 10,
+        templateKind: 'nigraanFinal',
+      );
+      await pushPanel(tester, project);
+      await tester.tap(find.byKey(const Key('startExportButton')));
+      await tester.pump();
+      expect(manager.isRunning, isTrue);
+      await tester.tap(find.byKey(const Key('cancelExportButton')));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      expect(manager.isRunning, isFalse);
+      expect(manager.isCancelled, isTrue);
+      expect(find.text('Export cancelled.'), findsOneWidget);
+      expect(
+        find.textContaining('Clip 1 could not be prepared'),
+        findsNothing,
+      );
+      expect(find.textContaining('could not be joined'), findsNothing);
     });
   });
 }

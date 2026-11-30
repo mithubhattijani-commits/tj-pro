@@ -17,7 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tj_pro/news/advertise_screen.dart';
 import 'package:tj_pro/news/channel_preset.dart';
 import 'package:tj_pro/news/coins_screen.dart';
-import 'package:tj_pro/news/export_screen.dart';
+import 'package:tj_pro/news/widgets/export_panel.dart';
 import 'package:tj_pro/news/login_screen.dart';
 import 'package:tj_pro/news/news_project.dart';
 import 'package:tj_pro/services/auth_service.dart';
@@ -449,7 +449,7 @@ void main() {
     });
   });
 
-  group('ExportScreen coin label', () {
+  group('ExportPanel coin label', () {
     // Build 7 (v1.5.9) repair: resolution pricing was abolished
     // on the user's order (v1.2.0 — 720p/1080p/4K are FREE, ads
     // play alongside the export). The only remaining charge on
@@ -463,9 +463,16 @@ void main() {
         templateKind: 'nigraanFinal',
       );
       final preset = ChannelPreset.nigraanTv();
+      // Bug 5: the ExportScreen page is gone — the same form now
+      // lives in ExportPanelContent (wrapped in a scroll view
+      // here, like the Maker panel's own scroll host).
       await tester.pumpWidget(
         MaterialApp(
-          home: ExportScreen(project: project, preset: preset),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ExportPanelContent(project: project, preset: preset),
+            ),
+          ),
         ),
       );
       await tester.pump();
@@ -475,7 +482,14 @@ void main() {
         ..chromaEnabled = true;
       await tester.pumpWidget(
         MaterialApp(
-          home: ExportScreen(project: project, preset: chromaPreset),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ExportPanelContent(
+                project: project,
+                preset: chromaPreset,
+              ),
+            ),
+          ),
         ),
       );
       await tester.pump();

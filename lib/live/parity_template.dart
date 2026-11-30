@@ -403,16 +403,14 @@ class ParityGeometry {
   /// is cover-fitted into it.
   double get reporterPhotoH => reporterPhotoW * 1.08;
 
-  /// Name plate height: a readable fraction of the bottom band.
+  /// Name ribbon height: a readable fraction of the bottom band.
   double get reporterPlateH =>
       (isFinal3 ? _f3BaseBotH : ribbonH) * 0.85;
 
-  /// Name plate width: a third wider than the photo, centred on
-  /// it (NS6), clamped to the frame.
-  double get reporterPlateW {
-    final w = reporterPhotoW * 1.3;
-    return w > width ? width : w;
-  }
+  /// Name ribbon width: exactly the photo's width, flush with
+  /// its left edge — a ribbon UNDER the photo, not a pill
+  /// straddling it (Bug 8).
+  double get reporterPlateW => reporterPhotoW;
 
   /// Left inset of the reporter block: final3's logo side is
   /// flush, so the reporter keeps a small inset; classic2 mirrors
@@ -429,9 +427,13 @@ class ParityGeometry {
 
   ui.Rect get _reporterPhotoBase {
     final plateTop = _stackTopBase - reporterPlateH;
-    // The plate straddles the photo's bottom edge: the photo's
-    // bottom sits 35% of the plate height below the plate's top.
-    final photoBottom = plateTop + reporterPlateH * 0.35;
+    // Bug 8: the name RIBBON sits fully below the photo —
+    // plateTop IS the photo's bottom (it used to straddle the
+    // photo's bottom edge, 35% of the plate overlapping it).
+    // The plate itself does not move: it still ends exactly
+    // where the ribbon stack begins, so it never covers the
+    // ribbons; the photo rides 0.35 x plateH higher.
+    final photoBottom = plateTop;
     return ui.Rect.fromLTWH(
       _reporterLeft,
       photoBottom - reporterPhotoH,
@@ -441,8 +443,9 @@ class ParityGeometry {
   }
 
   ui.Rect get _reporterPlateBase {
-    final cx = _reporterPhotoBase.center.dx;
-    var left = cx - reporterPlateW / 2;
+    // Bug 8: flush with the photo's left edge, exactly the
+    // photo's width — a ribbon under the photo.
+    var left = _reporterPhotoBase.left;
     if (left < 0) left = 0;
     if (left > width - reporterPlateW) left = width - reporterPlateW;
     return ui.Rect.fromLTWH(
@@ -997,43 +1000,76 @@ Future<File> renderParityHeadlineStill({
   );
 }
 
-/// Capsule bar layer (full frame): classic2 — dark translucent
-/// rounded bar with a gold top line; final3 — the reference's
-/// solid black date box with a small radius and NO gold line.
-/// Both clock faces are drawn over it (drawtext time / PNG date).
+/// Decodes the imported custom capsule image, or null when
+/// there is none / it cannot be read (missing file, bad bytes)
+/// — the caller falls back to the built-in style, never throws.
+Future<ui.Image?> _decodeCapsuleImage(String? path) async {
+  if (path == null || path.isEmpty) return null;
+  try {
+    final file = File(path);
+    if (!await file.exists()) return null;
+    final codec = await ui.instantiateImageCodec(await file.readAsBytes());
+    final frame = await codec.getNextFrame();
+    return frame.image;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Capsule bar layer (full frame): the style's background in
+/// the capsule rect — classic2's gold top line only when the
+/// style has one AND the variant is classic2 (final3's thin
+/// strip never takes one), radius `2 * g.s` on final3 and
+/// `style.radius * g.s` on classic2. A decoded [capsuleImage]
+/// is stretched to the capsule rect instead (the flat custom
+/// import); a null image renders the built-in style. With no
+/// [style] the variant-derived design default renders — final3
+/// solid `0xFF000000`, classic2 `0xAA000000` + gold line — the
+/// historic looks, byte-identical.
 Future<File> renderParityCapsuleBar({
   required Directory dir,
   required ParityGeometry g,
+  CapsuleStyleDef? style,
+  ui.Image? capsuleImage,
 }) async {
+  final s = style ?? CapsuleStyleDef.byId(null, isFinal3: g.isFinal3);
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder);
   final cap = g.capsule;
-  if (g.isFinal3) {
-    final rrect = ui.RRect.fromRectAndRadius(
-      cap,
-      ui.Radius.circular(2 * g.s),
-    );
-    canvas.drawRRect(rrect, ui.Paint()..color = const ui.Color(0xFF000000));
-    return _writePng(
-      recorder,
-      g.width.round(),
-      g.height.round(),
-      dir,
-      'parity_capbar.png',
-    );
-  }
+  // final3's thin strip: small radius, never a gold top line.
+  final radius = g.isFinal3 ? 2 * g.s : s.radius * g.s;
+  final goldLine = !g.isFinal3 && s.goldLine;
   final rrect = ui.RRect.fromRectAndRadius(
     cap,
-    ui.Radius.circular(8 * g.s),
+    ui.Radius.circular(radius),
   );
-  canvas.drawRRect(rrect, ui.Paint()..color = const ui.Color(0xAA000000));
-  canvas.save();
-  canvas.clipRRect(rrect);
-  canvas.drawRect(
-    ui.Rect.fromLTWH(cap.left, cap.top, cap.width, 4 * g.s),
-    ui.Paint()..color = const ui.Color(kParityGold),
-  );
-  canvas.restore();
+  if (capsuleImage != null) {
+    canvas.save();
+    canvas.clipRRect(rrect);
+    canvas.drawImageRect(
+      capsuleImage,
+      ui.Rect.fromLTWH(
+        0,
+        0,
+        capsuleImage.width.toDouble(),
+        capsuleImage.height.toDouble(),
+      ),
+      cap,
+      ui.Paint(),
+    );
+    canvas.restore();
+  } else {
+    canvas.drawRRect(rrect, ui.Paint()..color = ui.Color(s.bgColor));
+    if (goldLine) {
+      canvas.save();
+      canvas.clipRRect(rrect);
+      canvas.drawRect(
+        ui.Rect.fromLTWH(cap.left, cap.top, cap.width, 4 * g.s),
+        ui.Paint()..color = const ui.Color(kParityGold),
+      );
+      canvas.restore();
+    }
+  }
   return _writePng(
     recorder,
     g.width.round(),
@@ -1043,14 +1079,16 @@ Future<File> renderParityCapsuleBar({
   );
 }
 
-/// Capsule DATE face layer (full frame): the Urdu date, white
-/// Kasheeda, centred in the capsule; the font shrinks until it
-/// fits the capsule width (the reference's fit loop).
+/// Capsule DATE face layer (full frame): the Urdu date, in
+/// [textColor] (the style's text colour — white for both
+/// historic looks), centred in the capsule; the font shrinks
+/// until it fits the capsule width (the reference's fit loop).
 Future<File> renderParityCapsuleDate({
   required Directory dir,
   required ParityGeometry g,
   required DateTime now,
   required bool fontReady,
+  int textColor = 0xFFFFFFFF,
 }) async {
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder);
@@ -1063,14 +1101,20 @@ Future<File> renderParityCapsuleDate({
   while (true) {
     final builder = ui.ParagraphBuilder(
       ui.ParagraphStyle(
-        textAlign: ui.TextAlign.center,
+        // LEFT, not center: with an infinite layout width, center
+        // alignment puts the line at (inf - lineWidth) / 2, i.e.
+        // off-canvas — the date face rendered BLANK in exports.
+        // The draw offset below already centres the text in the
+        // capsule via maxIntrinsicWidth, so left keeps the exact
+        // same centred position while the line starts at x = 0.
+        textAlign: ui.TextAlign.left,
         textDirection: ui.TextDirection.rtl,
         maxLines: 1,
       ),
     );
     builder.pushStyle(
       ui.TextStyle(
-        color: const ui.Color(0xFFFFFFFF),
+        color: ui.Color(textColor),
         fontSize: size,
         fontWeight: ui.FontWeight.bold,
         fontFamily:
@@ -1299,12 +1343,28 @@ Future<ParityAssets> renderParityAssets({
   final english = englishText.trim().isNotEmpty
       ? englishText.trim()
       : preset.englishRibbon.text.trim();
-  final capBar = await renderParityCapsuleBar(dir: dir, g: g);
+  // §9 capsule style: one resolution for preview AND export.
+  // A missing/unreadable custom image falls back to the
+  // variant-derived design default (never the `custom` def's
+  // black) — fail-soft, like the logo fallbacks.
+  final capsuleImage = await _decodeCapsuleImage(preset.capsuleImagePath);
+  final capsuleStyle = capsuleImage != null
+      ? CapsuleStyleDef.custom
+      : (preset.capsuleImagePath != null
+          ? CapsuleStyleDef.byId(null, isFinal3: g.isFinal3)
+          : preset.resolvedCapsuleStyle);
+  final capBar = await renderParityCapsuleBar(
+    dir: dir,
+    g: g,
+    style: capsuleStyle,
+    capsuleImage: capsuleImage,
+  );
   final capDate = await renderParityCapsuleDate(
     dir: dir,
     g: g,
     now: now,
     fontReady: fontReady,
+    textColor: capsuleStyle.textColor,
   );
 
   if (variant == ParityVariant.classic2) {
@@ -1679,6 +1739,16 @@ Future<ParityAssets> renderParityAssets({
 String _n(double v) =>
     v.toStringAsFixed(2).replaceAll(RegExp(r'\.?0+$'), '');
 
+/// An ARGB colour as an FFmpeg drawtext `fontcolor` value.
+/// White stays the literal `white` (the historic command
+/// string, byte-identical for the default); any other colour
+/// is `0xRRGGBB` (alpha is ignored by drawtext).
+String _ffColor(int argb) {
+  if (argb == 0xFFFFFFFF) return 'white';
+  final rgb = argb & 0xFFFFFF;
+  return '0x${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
+}
+
 /// The alpha .mov's opaque bbox for the PARITY graph
 /// (crop=488:382:195:57 — the reference crop). Callers
 /// rendering a parity ping-pong cycle pass these to
@@ -1746,6 +1816,10 @@ String buildParityTemplateCommand({
   required String? clockFontFile,
   required DateTime exportStart,
   int? videoBitrateKbps,
+  // §9: the capsule TIME face's drawtext colour — the style's
+  // text colour (white for both historic looks, so the default
+  // command string is byte-identical).
+  int capsuleTextColor = 0xFFFFFFFF,
 }) {
   final g = assets.geometry;
   final q = FfmpegService.q;
@@ -1847,7 +1921,7 @@ String buildParityTemplateCommand({
         'crop=${g.f3GsCropW}:${g.f3GsCropH}:${g.f3GsCropX}:${g.f3GsCropY},'
         'format=yuva420p,scale=${g.logoVisibleW.round()}:${g.f3LogoBlockH.round()},'
         'split[gsrgb][gsa];'
-        '[gsa]alphaextract,lut=a=\'if(gt(val\\,70)\\,255\\,0)\','
+        '[gsa]alphaextract,lut=y=\'if(gt(val\\,70)\\,255\\,0)\','
         'gblur=sigma=0.6[gsah];'
         '[gsrgb][gsah]alphamerge[gsout];',
       );
@@ -1878,13 +1952,23 @@ String buildParityTemplateCommand({
       );
       // v1.13.0 (#15): shortest=1 — the frames input is an
       // endless -stream_loop -1 image2 stream.
+      // Bugs 3+4 (R3-2): the square frames hang CENTRED on the
+      // designed logo rect — never on the capsule, which a
+      // hidden capsule parks a full frame below the picture
+      // (and a capsule drag must not drag the logo).
       step(
-        '[logof]overlay=${_n(g.logoVisible.left)}:${_n(g.capsule.top - g.logoVisibleW)}:shortest=1',
+        '[logof]overlay=${_n(g.logoVisible.left)}:${_n(g.logoVisible.top + (g.logoVisible.height - g.logoVisibleW) / 2)}:shortest=1',
       );
     } else {
-      fc.write('[$iLogo:v]scale=${g.logoVisibleW.round()}:-1[logof];');
+      fc.write(
+        '[$iLogo:v]format=yuva420p,scale=${g.logoVisibleW.round()}:-1[logof];',
+      );
+      // Bugs 3+4 (R3-2): the still hangs centred on the
+      // designed logo rect (h = the scaled still height) —
+      // never on the capsule. format=yuva420p keeps its
+      // alpha plane through the scale (B4-2 hardening).
       step(
-        '[logof]overlay=${_n(g.logoVisible.left)}:${_n(g.capsule.top)}-h',
+        '[logof]overlay=${_n(g.logoVisible.left)}:${_n(g.logoVisible.top)}+(${_n(g.logoVisible.height)}-h)/2',
       );
     }
   }
@@ -1901,7 +1985,7 @@ String buildParityTemplateCommand({
         '$graph${cur}settb=AVTB,setpts=\'PTS-STARTPTS+$epochUs\'[sh];'
         '[sh]drawtext=fontfile=${clockFontFile.replaceAll(':', '\\:')}'
         ":text='%{pts\\\\:localtime\\\\:0\\\\:%r}'"
-        ':fontsize=${g.clockFont.round()}:fontcolor=white'
+        ':fontsize=${g.clockFont.round()}:fontcolor=${_ffColor(capsuleTextColor)}'
         ":x='$capCx-text_w/2'"
         ":y='$capY+(${_n(g.capsuleH)}-text_h)/2'"
         ":enable='${g.isFinal3 ? 'gte' : 'lt'}(mod(t-$epochMod\\,6)\\,3)'[sh2];"

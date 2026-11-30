@@ -1399,24 +1399,78 @@ Future<File> _renderNigraanFinalImage({
   // --- Time/date capsule under the logo, same width as the logo.
   // Always drawn (it is per-frame time/date in the logo slot, not
   // part of the logo — see the includeLogo note on
-  // [renderLiveTemplateImage]). classic2: black at 67% alpha,
-  // radius 8, 4px gold top line, and this still shows the TIME
-  // face (hh:mm:ss AM/PM) — the export flips to the Urdu date
-  // face every 3s (parity_template.dart). final3: the reference's
-  // solid black date box (small radius, NO gold line) showing
-  // the DATE face — the export flips DATE <-> TIME there.
+  // [renderLiveTemplateImage]). §9: the bar + text colour follow
+  // the preset's capsule style (variant-derived default = the
+  // historic looks); an imported custom image is drawn behind
+  // the text, falling back to the design default when the file
+  // is missing. classic2 shows the TIME face (hh:mm:ss AM/PM) —
+  // the export flips to the Urdu date face every 3s
+  // (parity_template.dart). final3 shows the DATE face — the
+  // export flips DATE <-> TIME there.
   final capsule = layout.capsuleRect;
-  if (layout.isFinal3) {
-    canvas.drawRRect(
-      ui.RRect.fromRectAndRadius(
-          capsule, ui.Radius.circular(2 * refScaleR)),
-      ui.Paint()..color = const ui.Color(0xFF000000),
+  final capsuleImagePath = preset.capsuleImagePath;
+  ui.Image? capsuleImage;
+  if (capsuleImagePath != null) {
+    try {
+      final bytes = await File(capsuleImagePath).readAsBytes();
+      final codec = await ui.instantiateImageCodec(bytes);
+      capsuleImage = (await codec.getNextFrame()).image;
+    } catch (_) {
+      // Missing/bad image: fall through to the built-in style.
+      capsuleImage = null;
+    }
+  }
+  final capsuleStyle = capsuleImage != null
+      ? CapsuleStyleDef.custom
+      : (capsuleImagePath != null
+          ? CapsuleStyleDef.byId(null, isFinal3: layout.isFinal3)
+          : preset.resolvedCapsuleStyle);
+  final capsuleRRect = ui.RRect.fromRectAndRadius(
+    capsule,
+    ui.Radius.circular(
+      layout.isFinal3 ? 2 * refScaleR : capsuleStyle.radius * refScaleR,
+    ),
+  );
+  if (capsuleImage != null) {
+    canvas.save();
+    canvas.clipRRect(capsuleRRect);
+    canvas.drawImageRect(
+      capsuleImage,
+      ui.Rect.fromLTWH(
+        0,
+        0,
+        capsuleImage.width.toDouble(),
+        capsuleImage.height.toDouble(),
+      ),
+      capsule,
+      ui.Paint(),
     );
+    canvas.restore();
+    capsuleImage.dispose();
+  } else {
+    canvas.drawRRect(
+      capsuleRRect,
+      ui.Paint()..color = ui.Color(capsuleStyle.bgColor),
+    );
+    if (!layout.isFinal3 && capsuleStyle.goldLine) {
+      canvas.save();
+      canvas.clipRRect(capsuleRRect);
+      canvas.drawRect(
+        ui.Rect.fromLTWH(
+            capsule.left, capsule.top, capsule.width, 4 * refScaleR),
+        ui.Paint()..color = const ui.Color(0xFFF5C542),
+      );
+      canvas.restore();
+    }
+  }
+  final capsuleTextColor = ui.Color(capsuleStyle.textColor);
+  if (layout.isFinal3) {
     final dateText = parityShortUrduDate(now);
     drawCentred(
       dateText,
       capsule,
       capsule.height * 0.62,
+      color: capsuleTextColor,
       fontFamily: kasheeda(dateText),
     );
   } else {
@@ -1424,20 +1478,13 @@ Future<File> _renderNigraanFinalImage({
     final ampm = now.hour < 12 ? 'AM' : 'PM';
     final capsuleText =
         '${hour12.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')} $ampm';
-    canvas.drawRRect(
-      ui.RRect.fromRectAndRadius(
-          capsule, ui.Radius.circular(8 * refScaleR)),
-      ui.Paint()..color = const ui.Color(0xAA000000),
+    drawCentred(
+      capsuleText,
+      capsule,
+      capsule.height * 0.55,
+      color: capsuleTextColor,
+      bold: false,
     );
-    canvas.save();
-    canvas.clipRRect(ui.RRect.fromRectAndRadius(
-        capsule, ui.Radius.circular(8 * refScaleR)));
-    canvas.drawRect(
-      ui.Rect.fromLTWH(capsule.left, capsule.top, capsule.width, 4 * refScaleR),
-      ui.Paint()..color = const ui.Color(0xFFF5C542),
-    );
-    canvas.restore();
-    drawCentred(capsuleText, capsule, capsule.height * 0.55, bold: false);
   }
 
   // --- 10s intro marker (top-left pill; still/preview frames only). ---

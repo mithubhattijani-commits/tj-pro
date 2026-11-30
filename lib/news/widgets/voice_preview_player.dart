@@ -35,6 +35,7 @@ class VoicePreviewPlayer extends StatefulWidget {
     required this.onRegenerate,
     this.regenerating = false,
     this.voiceLabel = 'Voice',
+    this.emptyMessage,
   });
 
   /// Cached voiceover WAV path, or null = no voiceover yet.
@@ -51,6 +52,12 @@ class VoicePreviewPlayer extends StatefulWidget {
 
   /// Label shown next to the duration, e.g. 'Aoede'.
   final String voiceLabel;
+
+  /// The no-voiceover message. Null keeps the historic
+  /// TTS-Studio text (it names that screen's "Text to Audio"
+  /// pill and Record / Import); callers in a screen without
+  /// those actions pass their own short message instead.
+  final String? emptyMessage;
 
   @override
   State<VoicePreviewPlayer> createState() => _VoicePreviewPlayerState();
@@ -130,22 +137,23 @@ class _VoicePreviewPlayerState extends State<VoicePreviewPlayer> {
   Widget build(BuildContext context) {
     final path = widget.filePath;
     if (path == null) {
-      return const Card(
+      return Card(
         child: Padding(
-          padding: EdgeInsets.all(12),
+          padding: const EdgeInsets.all(12),
           child: Row(
             children: [
-              Icon(Icons.music_note, color: Colors.grey),
-              SizedBox(width: 8),
+              const Icon(Icons.music_note, color: Colors.grey),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   // v1.5.0 (#18 dedupe): this card is the ONE
                   // no-voice message (the screen's status line no
                   // longer repeats it); the generate action it names
                   // is the trio's "Text se Audio" pill.
-                  'No voice created yet — create it above from "Text to Audio", '
-                  'create it, or Record / Import.',
-                  style: TextStyle(color: Colors.grey),
+                  widget.emptyMessage ??
+                      'No voice created yet — create it above from "Text to Audio", '
+                          'create it, or Record / Import.',
+                  style: const TextStyle(color: Colors.grey),
                 ),
               ),
             ],

@@ -270,12 +270,15 @@ void main() {
     await tester.tap(find.byKey(const Key('logoView-samne')));
     await _frames(tester);
     expect(preset.logoCubeTilt, 0.0);
-    // Direction + pedestal.
+    // Direction lives in the Spin section, faces in Faces
+    // (§10 Item A: the Cube section is split four ways).
+    await _openSection(tester, 'spin');
     await tester.ensureVisible(find.byKey(const Key('logoDir-ccw')));
     await tester.tap(find.byKey(const Key('logoDir-ccw')));
     await _frames(tester);
     expect(preset.logoCubeDirection, 'ccw');
     // Faces.
+    await _openSection(tester, 'faces');
     expect(find.byKey(const Key('logoFace-front')), findsOneWidget);
     expect(find.byKey(const Key('logoFace-bottom')), findsOneWidget);
     // Parts controls (element model): the dock is in work
@@ -291,14 +294,17 @@ void main() {
     await tester.tap(find.byKey(const Key('logoPartRotate-0')));
     await _frames(tester);
     expect(preset.logoParts.single.rotate, isFalse);
-    // The save button lives in the Save tab.
-    await tester.ensureVisible(find.byKey(const Key('logoPartsTab-save')));
-    await tester.tap(find.byKey(const Key('logoPartsTab-save')));
-    await _frames(tester);
+    // The save button lives in the Save tab (§10 Item A: each
+    // dock tab is its own section now — open it directly).
+    await _openSection(tester, 'part-save');
     expect(find.byKey(const Key('logoPartsSaveButton')), findsOneWidget);
     // Permanent Logo section (not entitled -> manual payment info).
     // Point #42: it is the Saved section of the drilled panel.
     await _openSection(tester, 'saved');
+    expect(find.textContaining('Rs 200'), findsWidgets);
+    // §10 Item A (P4): the recheck button lives in the Method
+    // section now.
+    await _openSection(tester, 'method');
     await tester.ensureVisible(
       find.byKey(const Key('permanentLogoRecheckButton')),
     );
@@ -306,7 +312,6 @@ void main() {
       find.byKey(const Key('permanentLogoRecheckButton')),
       findsOneWidget,
     );
-    expect(find.textContaining('Rs 200'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 
@@ -378,8 +383,10 @@ void main() {
       ];
     await pumpMaker(tester, project: project);
     await _openTool(tester, 'captions');
+    await _openSection(tester, 'timing');
     expect(find.byKey(const Key('captionTimingStatus')), findsOneWidget);
     expect(find.textContaining('ESTIMATE'), findsOneWidget);
+    await _openSection(tester, 'align');
     expect(find.byKey(const Key('captionsAlignButton')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

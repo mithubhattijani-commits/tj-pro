@@ -24,7 +24,8 @@ import 'unity_ads_service.dart';
 ///   premium template 25, multi-platform publish 100, AI Enhance 50,
 ///   auto captions 25. (Export resolution is FREE since v1.2.0 — ads
 ///   play alongside the export instead; the legacy export* entries in
-///   [CoinCosts] are retained but no longer charged by ExportScreen.)
+///   [CoinCosts] are retained but no longer charged by the export
+///   panel ([ExportPanelContent]).
 ///
 /// Admins (the 3 emails in [SupabaseService.adminEmails]) pay nothing:
 /// the SERVER waives the spend in `tjpro-spend-coins` and the Watch

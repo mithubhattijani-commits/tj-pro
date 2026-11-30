@@ -664,18 +664,23 @@ void main() {
     /// under test (the panel then shows ONLY that section).
     Future<void> openSection(WidgetTester tester, String id) async {
       final target = find.byKey(Key('makerSubBarItem-$id'));
+      final rail = find.descendant(
+        of: find.byKey(const Key('makerSubBar')),
+        matching: find.byType(ListView),
+      );
+      // Reset the rail to the start first, then hunt left —
+      // otherwise a section left of the current view is never
+      // revealed (same pattern as panel_overflow_test).
+      for (var i = 0; i < 12; i++) {
+        await tester.drag(rail, const Offset(240, 0));
+        await tester.pump(const Duration(milliseconds: 60));
+      }
       for (var i = 0; i < 12; i++) {
         if (target.evaluate().isNotEmpty) {
           final rect = tester.getRect(target);
           if (rect.left >= 48 && rect.right <= 345) break;
         }
-        await tester.drag(
-          find.descendant(
-            of: find.byKey(const Key('makerSubBar')),
-            matching: find.byType(ListView),
-          ),
-          const Offset(-240, 0),
-        );
+        await tester.drag(rail, const Offset(-240, 0));
         await tester.pump(const Duration(milliseconds: 60));
       }
       await tester.tap(target);
@@ -741,32 +746,41 @@ void main() {
       await tester.tap(find.byKey(const Key('logoGlowOn')));
       await frames(tester);
       expect(preset.logoPartsScene.glowOn, isTrue);
+      // §10 Item A (P4): the Glow tab is split — Intensity /
+      // Spread live in the Level section, the colour in Colour.
+      await openSection(tester, 'part-glow-level');
       expect(find.byKey(const Key('logoGlowIntensity')), findsOneWidget);
       expect(find.byKey(const Key('logoGlowSpread')), findsOneWidget);
+      await openSection(tester, 'part-glow-color');
       await tester.ensureVisible(
         find.byKey(const Key('logoGlowColor-4294952960')), // Gold 0xFFFFC800
       );
       await tester.tap(find.byKey(const Key('logoGlowColor-4294952960')));
       await frames(tester);
       expect(preset.logoPartsScene.glowColorArgb, 0xFFFFC800);
+      await openSection(tester, 'part-glow-level');
       await tester.ensureVisible(
         find.byKey(const Key('logoGlowMotion-spin')),
       );
       await tester.tap(find.byKey(const Key('logoGlowMotion-spin')));
       await frames(tester);
       expect(preset.logoPartsScene.glowMotion, kLogoGlowMotionSpin);
+      await openSection(tester, 'part-glow-base');
       await tester.ensureVisible(
         find.byKey(const Key('logoPartsBase-ghost')),
       );
       await tester.tap(find.byKey(const Key('logoPartsBase-ghost')));
       await frames(tester);
       expect(preset.logoPartsScene.baseMode, kLogoPartsBaseGhost);
+      await openSection(tester, 'part-glow-bg');
       await tester.ensureVisible(
         find.byKey(const Key('logoPartsPreviewBg-green')),
       );
       await tester.tap(find.byKey(const Key('logoPartsPreviewBg-green')));
       await frames(tester);
-      // The big preview's backdrop really turned green.
+      // The big preview's backdrop really turned green — the
+      // preview lives in the Parts section, so go back there.
+      await openSection(tester, 'parts');
       expect(
         find.byWidgetPredicate((w) =>
             w is Container &&
@@ -777,11 +791,8 @@ void main() {
       );
 
       // --- Ghumao tab: Andaaz (Swing) + Pulse on the part.
-      await tester.ensureVisible(
-        find.byKey(const Key('logoPartsTab-ghumao')),
-      );
-      await tester.tap(find.byKey(const Key('logoPartsTab-ghumao')));
-      await frames(tester);
+      // §10 Item A (P4): the Ghumao tab is its own section now.
+      await openSection(tester, 'part-ghumao');
       await tester.ensureVisible(
         find.byKey(const Key('logoPartMotion-0-swing')),
       );

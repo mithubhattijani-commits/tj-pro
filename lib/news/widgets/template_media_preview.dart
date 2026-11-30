@@ -16,7 +16,7 @@
 /// ribbon).
 ///
 /// Honest limits: only the FIRST clip is previewed (the export uses
-/// all of them, in order); a video clip autoplays muted + looped.
+/// all of them, in order); a video clip autoplays with sound + looped.
 library;
 
 import 'dart:async';
@@ -89,6 +89,7 @@ class TemplateMediaPreview extends StatefulWidget {
     this.gradeEffect,
     this.onPlayerController,
     this.aspectRatio = 9 / 16,
+    this.mediaFitContain = false,
   });
 
   final ChannelPreset preset;
@@ -99,6 +100,13 @@ class TemplateMediaPreview extends StatefulWidget {
   /// scale factors all follow it, matching the export at the
   /// same aspect.
   final double aspectRatio;
+
+  /// §11 Item C — "Fit video to screen": when true the media
+  /// layer renders the whole clip ([BoxFit.contain]); when
+  /// false (default) it fills the frame ([BoxFit.cover]).
+  /// Preview-only state from the Maker; the export always
+  /// renders the clip full-frame.
+  final bool mediaFitContain;
 
   /// v1.5.0 (#33): the project's manual element overrides — the
   /// furniture preview receives them, the media layer is moved /
@@ -195,7 +203,7 @@ class _TemplateMediaPreviewState extends State<TemplateMediaPreview> {
         try {
           await controller.initialize();
           await controller.setLooping(true);
-          await controller.setVolume(0);
+          await controller.setVolume(1.0);
           await controller.play();
           if (mounted) setState(() {});
         } catch (_) {
@@ -293,9 +301,12 @@ class _TemplateMediaPreviewState extends State<TemplateMediaPreview> {
 
     final reporterOv =
         overrideFor(widget.elementOverrides, NewsElement.reporter);
-    final showReporter = widget.reporterPhotoPath != null &&
-        widget.reporterPhotoPath!.isNotEmpty &&
-        !reporterOv.hidden;
+    // Bug 8: a name WITHOUT a photo still renders its ribbon.
+    final showReporter =
+        ((widget.reporterPhotoPath != null &&
+                    widget.reporterPhotoPath!.isNotEmpty) ||
+                (widget.reporterName ?? '').trim().isNotEmpty) &&
+            !reporterOv.hidden;
     return SizedBox(
       width: w,
       height: h,
@@ -378,7 +389,7 @@ class _TemplateMediaPreviewState extends State<TemplateMediaPreview> {
                   g.reporterPlateRect.width * scaleW,
                   g.reporterPlateRect.height * scaleH,
                 ),
-                photoPath: widget.reporterPhotoPath!,
+                photoPath: widget.reporterPhotoPath ?? '',
                 name: widget.reporterName ?? '',
                 fontFamily: widget.reporterFontFamily,
               ),
@@ -406,11 +417,14 @@ class _TemplateMediaPreviewState extends State<TemplateMediaPreview> {
   }
 
   Widget _mediaLayer(String path) {
+    // §11 Item C: contain (Fit on) shows the whole clip;
+    // cover (default) fills the frame and crops the edges.
+    final fit = widget.mediaFitContain ? BoxFit.contain : BoxFit.cover;
     final Widget layer;
     if (isPhotoMediaPath(path)) {
       layer = Image.file(
         File(path),
-        fit: BoxFit.cover,
+        fit: fit,
         errorBuilder: (_, _, _) => const SizedBox.shrink(),
       );
     } else {
@@ -419,7 +433,7 @@ class _TemplateMediaPreviewState extends State<TemplateMediaPreview> {
         return const ColoredBox(color: Color(0xFF101018));
       }
       layer = FittedBox(
-        fit: BoxFit.cover,
+        fit: fit,
         clipBehavior: Clip.hardEdge,
         child: SizedBox(
           width: controller.value.size.width,

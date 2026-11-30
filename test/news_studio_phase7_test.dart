@@ -793,19 +793,24 @@ void main() {
   });
 
   group('ReelExportCard widget — real buttons, no placeholders', () {
-    testWidgets('shows quality selector + Export + Open in Timeline',
+    testWidgets('shows quality selector + in-panel Export, no Timeline',
         (tester) async {
       final project = NewsProject(
         id: 'p1',
         clipPaths: ['/tmp/clip1.mp4'],
         templateKind: 'nigraanFinal',
       );
+      // Bug 5: the card now embeds the full export form, so it is
+      // taller than the viewport — scroll host, like the Maker
+      // panel's own scroll view.
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: ReelExportCard(
-              project: project,
-              preset: ChannelPreset.nigraanTv(),
+            body: SingleChildScrollView(
+              child: ReelExportCard(
+                project: project,
+                preset: ChannelPreset.nigraanTv(),
+              ),
             ),
           ),
         ),
@@ -816,18 +821,22 @@ void main() {
         find.byKey(const Key('exportQualitySelector')),
         findsOneWidget,
       );
-      expect(find.byKey(const Key('exportReelButton')), findsOneWidget);
-      expect(find.byKey(const Key('openTimelineButton')), findsOneWidget);
-      expect(find.text('Export Reel • 720p'), findsOneWidget);
+      // Bug 5: the in-panel Export button replaces the old
+      // exportReelButton (which pushed a second page); Bug 6
+      // removed Open in Timeline.
+      expect(find.byKey(const Key('startExportButton')), findsOneWidget);
+      expect(find.byKey(const Key('exportReelButton')), findsNothing);
+      expect(find.byKey(const Key('openTimelineButton')), findsNothing);
+      expect(find.text('Export • 720p • Free'), findsOneWidget);
       expect(find.textContaining('Phase 7'), findsNothing);
 
       // Quality switch updates the export label for real.
       await tester.tap(find.text('1080p'));
       await tester.pump();
-      expect(find.text('Export Reel • 1080p'), findsOneWidget);
+      expect(find.text('Export • 1080p • Free'), findsOneWidget);
       await tester.tap(find.text('4K'));
       await tester.pump();
-      expect(find.text('Export Reel • 4K'), findsOneWidget);
+      expect(find.text('Export • 4K • Free'), findsOneWidget);
     });
   });
 }

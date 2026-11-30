@@ -103,6 +103,20 @@ Future<void> _openTool(WidgetTester tester, String id) async {
 
 Future<void> _openSection(WidgetTester tester, String id) async {
   final target = find.byKey(Key('makerSubBarItem-$id'));
+  // Reset the rail to the start first — the ListView builds
+  // lazily, so a section left of the current view is not in the
+  // tree and dragging left can never reveal it (same pattern as
+  // panel_overflow_test's openSubBarSection).
+  for (var i = 0; i < 12; i++) {
+    await tester.drag(
+      find.descendant(
+        of: find.byKey(const Key('makerSubBar')),
+        matching: find.byType(ListView),
+      ),
+      const Offset(240, 0),
+    );
+    await tester.pump(const Duration(milliseconds: 60));
+  }
   for (var i = 0; i < 12; i++) {
     if (target.evaluate().isNotEmpty) {
       final rect = tester.getRect(target);
@@ -203,12 +217,73 @@ void main() {
         zoneBefore,
       );
       // The Logo tool's own sub-options, in the bottom row.
-      for (final id in ['logo', 'background', 'cube', 'parts', 'saved']) {
-        expect(
-          find.byKey(Key('makerSubBarItem-$id')),
-          findsOneWidget,
-          reason: 'sub-bar item $id',
+      // §10 Item A (P1): the Cube split made 8 sections, so the
+      // rail scrolls — drag it and collect every section id it
+      // builds instead of expecting all of them at once.
+      // §10 Item A (P4): the Logo + Parts splits added source,
+      // key, the part-* dock-tab sections, and method (25 here:
+      // picker is absent — pick not armed — and glow color/level
+      // are absent — glow off, so their conditional children are
+      // dropped by _splitNsSections).
+      final sectionIds = <String>{};
+      for (var i = 0; i < 12; i++) {
+        for (final w in tester.widgetList<InkWell>(find.byType(InkWell))) {
+          final k = w.key;
+          if (k is ValueKey<String> &&
+              k.value.startsWith('makerSubBarItem-')) {
+            sectionIds.add(k.value.substring('makerSubBarItem-'.length));
+          }
+        }
+        await tester.drag(
+          find.descendant(
+            of: find.byKey(const Key('makerSubBar')),
+            matching: find.byType(ListView),
+          ),
+          const Offset(-240, 0),
         );
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(
+        sectionIds,
+        {
+          'logo',
+          'source',
+          'background',
+          'key',
+          'cube',
+          'spin',
+          'faces',
+          'position',
+          'parts',
+          'part-logo',
+          'part-logo-key',
+          'part-hisay',
+          'part-hisay-count',
+          'part-hisay-help',
+          'part-ghumao',
+          'part-waqt',
+          'part-glow',
+          'part-glow-note',
+          'part-glow-sweep',
+          'part-glow-base',
+          'part-glow-bg',
+          'part-save',
+          'part-save-size',
+          'saved',
+          'method',
+        },
+      );
+      // Reset the rail to the start — the section switches below
+      // assume it starts there (they only drag left).
+      for (var i = 0; i < 12; i++) {
+        await tester.drag(
+          find.descendant(
+            of: find.byKey(const Key('makerSubBar')),
+            matching: find.byType(ListView),
+          ),
+          const Offset(240, 0),
+        );
+        await tester.pump(const Duration(milliseconds: 60));
       }
       // Default section = Logo (the source controls).
       expect(
@@ -330,13 +405,15 @@ void main() {
       await _pumpMaker(tester, project: project);
 
       await _openTool(tester, 'reporter');
-      // The AI path is in the default (Name) section.
+      // §10 Item A (P3): the AI path moved out of Name into
+      // the BG remove section.
+      await _openSection(tester, 'bgremove');
       expect(
         find.byKey(const Key('reporterBgRemoveButton')),
         findsOneWidget,
       );
-      // The manual chroma lives in the Background section.
-      await _openSection(tester, 'background');
+      // The manual chroma lives in the Key section.
+      await _openSection(tester, 'key');
       expect(
         find.byKey(const Key('reporterKeyAutoButton')),
         findsOneWidget,
@@ -411,7 +488,9 @@ void main() {
       await _pumpMaker(tester, project: project);
 
       await _openTool(tester, 'reporter');
-      await _openSection(tester, 'background');
+      // §10 Item A (P3): the swatches + hue slider moved from
+      // Background into the Custom section.
+      await _openSection(tester, 'custom');
       // The picker: six swatches + the rainbow hue slider.
       expect(
         find.byKey(Key('reporterKeySwatch-${0xFF00B140}')),
@@ -463,13 +542,16 @@ void main() {
       final preset = ChannelPreset.nigraanTv()..logoPath = logoPng.path;
       await _pumpMaker(tester, preset: preset);
       await _openTool(tester, 'logo');
+      // §10 Item A (P4): tolerance stays in Background; the
+      // auto/pick buttons moved to the Key section.
       await _openSection(tester, 'background');
-      expect(find.byKey(const Key('logoKeyAutoButton')), findsOneWidget);
-      expect(find.byKey(const Key('logoKeyPickButton')), findsOneWidget);
       expect(
         find.byKey(const Key('logoKeyToleranceSlider')),
         findsOneWidget,
       );
+      await _openSection(tester, 'key');
+      expect(find.byKey(const Key('logoKeyAutoButton')), findsOneWidget);
+      expect(find.byKey(const Key('logoKeyPickButton')), findsOneWidget);
       await tester.pump(const Duration(seconds: 10));
 
       // A video logo: auto at pick + the new manual controls.
@@ -482,7 +564,7 @@ void main() {
         ..logoVideoPath = videoFile.path;
       await _pumpMaker(tester, preset: vPreset);
       await _openTool(tester, 'logo');
-      await _openSection(tester, 'background');
+      await _openSection(tester, 'key');
       expect(
         find.byKey(const Key('logoVideoKeyAutoButton')),
         findsOneWidget,
@@ -517,7 +599,17 @@ void main() {
         'any section; Ribbons keeps the editor', (tester) async {
       await _pumpMaker(tester);
       await _openTool(tester, 'ticker');
-      for (final section in ['text', 'style', 'motion']) {
+      // §10 Item A (P3): the ticker sections are Urdu / English /
+      // Label / Style / Text style / Motion / Size now.
+      for (final section in [
+        'urdu',
+        'english',
+        'label',
+        'style',
+        'textstyle',
+        'motion',
+        'size',
+      ]) {
         await _openSection(tester, section);
         expect(
           find.text('Ticker band colour (the bottom strip)'),
@@ -527,7 +619,8 @@ void main() {
       await tester.tap(find.byKey(const Key('makerPanelDone')));
       await _frames(tester);
       await _openTool(tester, 'ribbons');
-      await _openSection(tester, 'bands');
+      // §10 Item A: the English editor is its own section now.
+      await _openSection(tester, 'english');
       final swatch = find.byKey(Key('swatch-english-${0xFFD50000}'));
       await tester.ensureVisible(swatch);
       expect(swatch, findsOneWidget);

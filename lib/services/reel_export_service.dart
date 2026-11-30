@@ -111,6 +111,16 @@ import '../news/widgets/template_media_preview.dart' show isPhotoMediaPath;
 import '../news/project_handoff.dart';
 import '../news/watermark.dart';
 
+/// Bug 2: thrown by [_runStage] when a stage's ffmpeg run reports
+/// cancelled, so a killed export unwinds to the cancelled result
+/// instead of a generic "stage failed" — and instead of falling
+/// through to a fallback stage that would keep encoding. The
+/// helpers' local catches rethrow it; [exportReel]'s outer catch
+/// turns it into the cancelled [ReelExportResult].
+class _ExportCancelled implements Exception {
+  const _ExportCancelled();
+}
+
 /// Result of one reel export.
 class ReelExportResult {
   const ReelExportResult({
@@ -197,6 +207,12 @@ class ReelExportService {
           ? null
           : (p) => onProgress?.call(from + p * (to - from)),
     );
+    // Bug 2: a killed stage is a CANCEL, not a failure — throw
+    // so the export unwinds to the cancelled result (the
+    // helpers' catches rethrow this; exportReel's outer catch
+    // reports it). Never a generic '!res.ok' failure, never a
+    // fallback stage that keeps encoding a dead export.
+    if (res.cancelled) throw const _ExportCancelled();
     onProgress?.call(to);
     return res;
   }
@@ -314,6 +330,11 @@ class ReelExportService {
     // clip); the in-flight ffmpeg pass is cancelled separately via
     // `FfmpegService.cancel()`.
     bool Function()? isCancelled,
+    // Bug 2 — single-flight guard: true only when called through
+    // [NewsExportManager], which already single-flights. A direct
+    // call while a manager-owned export is running is refused
+    // instead of starting a second run that would kill the first.
+    bool managerOwned = false,
   }) async {
     final notes = <String>[];
     final effectiveSettings =
@@ -393,6 +414,21 @@ class ReelExportService {
     }
     final cancelledBeforeStart = cancelledResult();
     if (cancelledBeforeStart != null) return cancelledBeforeStart;
+
+    // Bug 2 — guard the entry: a manager-owned export is already
+    // running, so a second direct call is refused instead of
+    // reaching prepareForNewRun() and killing the first run.
+    // (The manager itself passes managerOwned: true and never
+    // reaches this branch; its own single-flight returns the
+    // in-flight future instead.)
+    if (!managerOwned && FfmpegService.newsExportRunning) {
+      return ReelExportResult(
+        success: false,
+        error: 'An export is already running — wait for it to finish.',
+        failedStep: 'Export',
+        notes: notes,
+      );
+    }
 
     try {
       final (w, h) = effectiveSettings.dims;
@@ -1216,14 +1252,15 @@ class ReelExportService {
         if (c != null) return c;
       }
       // --- 5c. Reporter block (v1.5.1, fix #50): the reporter
-      // photo + name plate, rendered as a full-frame PNG at the
+      // photo + name ribbon, rendered as a full-frame PNG at the
       // parity geometry's reporter rects (element overrides
-      // included) and overlaid over the templated video. Skipped
-      // with a note when the block is removed or the photo is
-      // missing — never a failed export.
+      // included) and overlaid over the templated video. Bug 8: a
+      // name WITHOUT a photo still renders its ribbon. Skipped
+      // with a note when the block is removed or there is neither
+      // a photo nor a name — never a failed export.
       final reporterPhotoPath = project.reporterPhotoPath;
-      if (reporterPhotoPath != null &&
-          reporterPhotoPath.isNotEmpty &&
+      if (((reporterPhotoPath != null && reporterPhotoPath.isNotEmpty) ||
+              project.reporterName.trim().isNotEmpty) &&
           !overrideFor(project.elementOverrides, NewsElement.reporter)
               .hidden) {
         step('Applying reporter…', 0.79);
@@ -1234,7 +1271,7 @@ class ReelExportService {
           preset: effective,
           width: w,
           height: h,
-          photoPath: reporterPhotoPath,
+          photoPath: reporterPhotoPath ?? '',
           name: project.reporterName,
           fontFamily: newsFontFamilyForId(project.reporterFontId),
           overrides: project.elementOverrides,
@@ -1409,6 +1446,15 @@ class ReelExportService {
         outputPath: out,
         notes: notes,
       );
+    } on _ExportCancelled {
+      // Bug 2: a stage's ffmpeg run was killed — report the
+      // cancel, never a generic failure.
+      return ReelExportResult(
+        success: false,
+        error: 'Export cancelled.',
+        failedStep: 'Export (cancel)',
+        notes: notes,
+      );
     } catch (e) {
       return ReelExportResult(
         success: false,
@@ -1462,8 +1508,13 @@ class ReelExportService {
   /// parity_template.dart) and burns them in with ONE ffmpeg pass —
   /// both ribbons scroll, the logo rotates bottom-right, the
   /// capsule clock ticks with seconds and flips to the Urdu date.
-  /// Logo source order: the cached alpha .mov → generated rotating
-  /// frames from the picked logo → the picked logo as a still.
+  /// Logo source order (Bugs 3+4): the user's logo FIRST —
+  /// maker render → video logo → picked [preset.logoPath]
+  /// parts/cube frames → picked logo as a still — and only when
+  /// no user logo exists at all, the cached alpha .mov, then
+  /// the green-screen default. The old order (cached .mov
+  /// first, GS whenever the frames branch lost) let a bundled
+  /// default win over a picked logo.
   /// Returns the new output path, or null on failure (the caller
   /// falls back to the static overlay with a note).
   /// Build 13 (point #19): the Logo Cube settings of [preset]
@@ -1632,7 +1683,13 @@ class ReelExportService {
           );
         }
       }
-      final mov = (logoHidden || videoLogoResolved || makerLogo != null)
+      // Bugs 3+4 (R3-1): the cached .mov is consulted ONLY when
+      // no user logo exists at all — maker, video, or picked
+      // logoPath. A picked logo used to lose to the mov leg.
+      final mov = (logoHidden ||
+              videoLogoResolved ||
+              makerLogo != null ||
+              preset.logoPath != null)
           ? null
           : await svc.cachedLogoMov();
       if (mov != null) {
@@ -1693,16 +1750,22 @@ class ReelExportService {
             }
           } catch (_) {
             stillPath = preset.logoPath;
+            notes.add(
+              'Rotating logo could not be rendered — showing it as a still.',
+            );
           }
         }
       }
       // final3 default logo (demo v4): the user's green-screen
       // rotating-cube video — only when no user logo was picked
-      // (a picked logo keeps its generated-frames behaviour).
-      // Missing bundle → null → the existing path (fail soft).
+      // (a picked logo keeps its generated-frames behaviour) and
+      // no .mov won either. Missing bundle → null → the
+      // existing path (fail soft).
       String? gsPath;
       if (!logoHidden &&
           !videoLogoResolved &&
+          preset.logoPath == null &&
+          movPath == null &&
           preset.finalIs3Ribbon &&
           preset.logoRotate &&
           framesDir == null &&
@@ -1775,6 +1838,9 @@ class ReelExportService {
         clockFontFile: clockFont,
         exportStart: DateTime.now(),
         videoBitrateKbps: settings.videoBitrateKbps,
+        // §9: the capsule TIME face prints in the style's text
+        // colour (white for both historic looks).
+        capsuleTextColor: preset.resolvedCapsuleStyle.textColor,
       );
       final res = await _runStage(
         cmd,
@@ -1787,6 +1853,8 @@ class ReelExportService {
       if (res.ok) return parityOut;
       notes.add('Animated template pass failed. ${res.logs}');
       return null;
+    } on _ExportCancelled {
+      rethrow;
     } catch (e) {
       notes.add('Animated template pass failed ($e).');
       return null;
@@ -1816,7 +1884,9 @@ class ReelExportService {
     bool intermediate = false,
   }) async {
     try {
-      if (!await File(photoPath).exists()) {
+      // Bug 8: a name WITHOUT a photo still renders its ribbon —
+      // only a PRESENT-but-missing photo file skips the block.
+      if (photoPath.isNotEmpty && !await File(photoPath).exists()) {
         notes.add(
           'Reporter photo not found — exporting without the reporter '
           'is in progress.',
@@ -1861,6 +1931,8 @@ class ReelExportService {
       if (res.ok) return reporterOut;
       notes.add('Reporter overlay not applied. ${res.logs}');
       return null;
+    } on _ExportCancelled {
+      rethrow;
     } catch (e) {
       notes.add('Reporter overlay not applied ($e).');
       return null;
@@ -2214,6 +2286,8 @@ class ReelExportService {
       if (res.ok) return logoOut;
       notes.add('Logo overlay failed — exporting without the logo.');
       return null;
+    } on _ExportCancelled {
+      rethrow;
     } catch (e) {
       notes.add('Logo overlay failed ($e) — exporting without the logo.');
       return null;
@@ -2304,6 +2378,8 @@ class ReelExportService {
         'is in progress.',
       );
       return null;
+    } on _ExportCancelled {
+      rethrow;
     } catch (e) {
       notes.add(
         'Watermark could not be applied ($e) — exporting without the watermark '
@@ -2387,6 +2463,8 @@ class ReelExportService {
         'PIP could not be applied — exporting without PIP.',
       );
       return null;
+    } on _ExportCancelled {
+      rethrow;
     } catch (e) {
       notes.add(
         'PIP could not be applied ($e) — exporting without PIP.',

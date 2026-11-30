@@ -63,6 +63,24 @@ Future<void> _openTool(WidgetTester tester, String id) async {
   await _frames(tester);
 }
 
+/// Opens one drill-down section of the open tool's panel by
+/// tapping its sub-bar item (drags the sub-bar rail until the
+/// item is built). §10 Item A: panels are split into sections,
+/// so a test that needs a control must open its section first.
+Future<void> _openSection(WidgetTester tester, String id) async {
+  final target = find.byKey(Key('makerSubBarItem-$id'));
+  final subBar = find.byKey(const Key('makerSubBar'));
+  for (var i = 0; i < 12; i++) {
+    if (target.evaluate().isNotEmpty) break;
+    await tester.drag(subBar, const Offset(-240, 0));
+    await tester.pump(const Duration(milliseconds: 60));
+  }
+  await tester.ensureVisible(target);
+  await _frames(tester);
+  await tester.tap(target);
+  await _frames(tester);
+}
+
 void main() {
   setUpAll(() {
     _mockPathProvider();
@@ -176,7 +194,10 @@ void main() {
         project: project,
       );
       await _openTool(tester, 'ticker');
+      // §10 Item A (P3): the Urdu field is in the 'Urdu'
+      // section (first), the English field in 'English'.
       expect(find.byKey(const Key('tickerField')), findsOneWidget);
+      await _openSection(tester, 'english');
       expect(
         find.byKey(const Key('englishTickerField')),
         findsOneWidget,
@@ -200,6 +221,9 @@ void main() {
       await _openTool(tester, 'voice');
       expect(find.byKey(const Key('voiceTehreerField')), findsOneWidget);
       expect(find.byKey(const Key('voiceBuildButton')), findsOneWidget);
+      // §10 Item A (P2): the voice rails are in the 'Voices'
+      // section now, not the first ('Text') one.
+      await _openSection(tester, 'voices');
       expect(find.byKey(const Key('voiceChoice-Aoede')), findsOneWidget);
     });
 
@@ -225,6 +249,9 @@ void main() {
         project: NewsProject.create(),
       );
       await _openTool(tester, 'logo');
+      // §10 Item A (P4): the pick button is in the 'Source'
+      // section now, not the first ('Logo') one.
+      await _openSection(tester, 'source');
       expect(find.byKey(const Key('logoPickButton')), findsOneWidget);
 
       await _openTool(tester, 'reporter');

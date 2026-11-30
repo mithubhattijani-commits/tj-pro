@@ -105,6 +105,44 @@ class FfmpegService {
   /// return code is not the canonical one on some build.
   static final Set<int> _cancelledSessionIds = <int>{};
 
+  /// Bug 2 — scoped kill: sessions belonging to the
+  /// manager-owned News export ([NewsExportManager]). While
+  /// [_newsExportActive] is true, [run] records every session it
+  /// starts here; [cancel] / [cancelCurrent] /
+  /// [prepareForNewRun] leave those ids alone, and only
+  /// [cancelNewsExport] touches them. Other entry points (Video
+  /// Editor export, caption burn-in, Motion) can therefore no
+  /// longer kill a News export that is running in the
+  /// background. Set/cleared by the manager only.
+  static bool _newsExportActive = false;
+  static final Set<int> _newsExportSessionIds = <int>{};
+
+  /// True while a manager-owned News export is in flight.
+  static bool get newsExportRunning => _newsExportActive;
+
+  /// Called by [NewsExportManager] at export start/end.
+  static void setNewsExportActive(bool active) {
+    _newsExportActive = active;
+    if (!active) _newsExportSessionIds.clear();
+  }
+
+  /// Cancels ONLY the manager-owned News export's sessions
+  /// (the per-session pattern [cancelCurrent] builds on). A
+  /// no-op when no News export is running.
+  static Future<void> cancelNewsExport() async {
+    if (_newsExportSessionIds.isEmpty) return;
+    final ids = _newsExportSessionIds.toList();
+    _cancelledSessionIds.addAll(ids);
+    for (final id in ids) {
+      try {
+        await FFmpegKit.cancel(id);
+      } catch (_) {
+        // Best-effort: the mark above still makes the owning
+        // run report itself cancelled when it unwinds.
+      }
+    }
+  }
+
   /// Sessions currently executing through [run] (diagnostics/tests).
   static int get activeSessionCount => _activeSessionIds.length;
 
@@ -163,7 +201,10 @@ class FfmpegService {
     );
     final int sessionId = session.getSessionId() ?? -1;
     final bool registered = sessionId >= 0;
-    if (registered) _activeSessionIds.add(sessionId);
+    if (registered) {
+      _activeSessionIds.add(sessionId);
+      if (_newsExportActive) _newsExportSessionIds.add(sessionId);
+    }
     // The timeout timer is armed only once the session exists,
     // so it can cancel exactly this session. If the callback
     // fires first the timer is cancelled in the finally below;
@@ -207,6 +248,7 @@ class FfmpegService {
       timeoutTimer?.cancel();
       if (registered) {
         _activeSessionIds.remove(sessionId);
+        _newsExportSessionIds.remove(sessionId);
         _cancelledSessionIds.remove(sessionId);
       }
     }
@@ -215,7 +257,18 @@ class FfmpegService {
   /// Cancels ALL sessions currently running through [run] (the
   /// long-standing behaviour the News export screen relies on),
   /// plus a global backstop for any session started outside [run].
+  /// Bug 2: while a manager-owned News export is running, its
+  /// sessions are left alone — only the OTHER sessions are
+  /// cancelled (per-id, no global kill).
   static void cancel() {
+    if (_newsExportActive && _newsExportSessionIds.isNotEmpty) {
+      final others = _activeSessionIds.difference(_newsExportSessionIds);
+      _cancelledSessionIds.addAll(others);
+      for (final id in others) {
+        unawaited(FFmpegKit.cancel(id));
+      }
+      return;
+    }
     _cancelledSessionIds.addAll(_activeSessionIds);
     unawaited(FFmpegKit.cancel());
   }
@@ -223,9 +276,13 @@ class FfmpegService {
   /// Cancels only the MOST RECENT session running through [run] —
   /// the in-flight export pass — leaving any other session (e.g. a
   /// thumbnail pass) alone. A no-op when nothing is running.
+  /// Bug 2: a manager-owned News export's sessions are never the
+  /// victim — the most recent NON-News session is cancelled.
   static Future<void> cancelCurrent() async {
-    if (_activeSessionIds.isEmpty) return;
-    final int sessionId = _activeSessionIds.last;
+    final others =
+        _activeSessionIds.difference(_newsExportSessionIds).toList();
+    if (others.isEmpty) return;
+    final int sessionId = others.last;
     _cancelledSessionIds.add(sessionId);
     try {
       await FFmpegKit.cancel(sessionId);
@@ -240,7 +297,11 @@ class FfmpegService {
   /// left behind, so a new export never competes with a zombie
   /// ffmpeg for CPU/RAM. Callers: the reel export, the caption
   /// burn-in export and the Video Editor export.
+  /// Bug 2: a no-op while a manager-owned News export is
+  /// running — the old global kill is exactly what murdered a
+  /// backgrounded first run when a retry started.
   static Future<void> prepareForNewRun() async {
+    if (_newsExportActive) return;
     if (_activeSessionIds.isEmpty) return;
     _cancelledSessionIds.addAll(_activeSessionIds);
     try {
@@ -1447,7 +1508,7 @@ class FfmpegService {
         _ => 'x=W-w-16:y=16',
       };
       buf.write(
-        '[$logoIdx:v]scale=160:-1[logo];'
+        '[$logoIdx:v]format=yuva420p,scale=160:-1[logo];'
         '$videoLabel[logo]overlay=$pos[vout];',
       );
       videoLabel = '[vout]';
