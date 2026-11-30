@@ -1499,7 +1499,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     final sel = _selectedElement;
     final ov = _elementOv(project, sel);
     return [
-      const _NsSection('select', 'Select', Icons.select_all),
+      const _NsSection('select', 'Select', Icons.checklist),
       // v1.5.1: the panel shell carries the 'Elements' title
       // now; this row keeps only the Reset-all action.
       if (project.elementOverrides.isNotEmpty)
@@ -5156,17 +5156,17 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       // scrolling — each subsection is now its own drill-down
       // section in the sub-bar, so every leaf fits the
       // viewport without scrolling.
-      const _NsSection('preset', 'Preset', Icons.account_circle_outlined),
+      const _NsSection('preset', 'Preset', Icons.person),
       _studioPresetSection(preset),
       const _NsSection('font', 'Font', Icons.font_download_outlined),
       _studioFontSection(),
       const _NsSection('lowerthird', 'Lower third', Icons.subtitles_outlined),
       _studioLowerThirdSection(preset),
-      const _NsSection('category', 'Category', Icons.label_outlined),
+      const _NsSection('category', 'Category', Icons.bookmark),
       _studioCategorySection(preset),
       const _NsSection('interview', 'Interview', Icons.person_outline),
       _studioInterviewSection(preset),
-      const _NsSection('pip', 'PIP', Icons.picture_in_picture_alt_outlined),
+      const _NsSection('pip', 'PIP', Icons.picture_in_picture_alt),
       _studioPipSection(preset),
       // §10 Item A: the video pick row made the PIP leaf
       // ~186 px — it is its own section now (only while PIP
@@ -5174,7 +5174,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       if (preset.pipEnabled)
         const _NsSection('pipvideo', 'PIP video', Icons.video_library_outlined),
       if (preset.pipEnabled) _studioPipVideoSection(preset),
-      const _NsSection('chroma', 'Chroma', Icons.color_lens_outlined),
+      const _NsSection('chroma', 'Chroma', Icons.color_lens),
       _studioChromaSection(preset),
       // §10 Item A: sensitivity + the cost note made the
       // Chroma leaf ~257 px — its own section now (only while
@@ -6219,7 +6219,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ),
         ],
       ),
-      const _NsSection('label', 'Label', Icons.label_outlined),
+      const _NsSection('label', 'Label', Icons.bookmark),
       const Text(
         'Side label (chip) — dono tickers',
         style: TextStyle(fontWeight: FontWeight.bold),
@@ -6825,7 +6825,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ],
       ),
       if (_logoKeyPickArmed && sourcePath != null) ...[
-        const _NsSection('picker', 'Picker', Icons.touch_app_outlined),
+        const _NsSection('picker', 'Picker', Icons.touch_app),
         LayoutBuilder(
           builder: (context, constraints) {
             final boxW = constraints.maxWidth;
@@ -8518,7 +8518,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         style: TextStyle(fontSize: 12, color: Colors.grey),
       ),
       if (preset.logoParts.isEmpty) ...[
-        const _NsSection('part-glow-note', 'Note', Icons.info_outline),
+        const _NsSection('part-glow-note', 'Note', Icons.info),
         const Text(
           'Note: the glow applies behind a logo with parts — first '
           'Create parts from the Parts tab; then the settings here '
@@ -8527,7 +8527,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ),
       ],
       if (scene.glowOn) ...[
-        const _NsSection('part-glow-color', 'Colour', Icons.palette_outlined),
+        const _NsSection('part-glow-color', 'Colour', Icons.palette),
         const Text('Glow colour:', style: TextStyle(fontSize: 12)),
         const SizedBox(height: 4),
         SingleChildScrollView(
@@ -8835,7 +8835,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       const _NsSection(
         'part-save-size',
         'Export size',
-        Icons.photo_size_select_large,
+        Icons.photo_size_select_actual,
       ),
       // --- EXPORT SIZE (Option 39, Build 3): green-screen
       // (Permanent Logo) export ke frames kitne bare hon.
@@ -9235,7 +9235,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       // §10 Item A (P4): the payment method is its own
       // section — the price + method + check no longer fit
       // one page. When entitled it is a one-line note.
-      const _NsSection('method', 'Method', Icons.payment_outlined),
+      const _NsSection('method', 'Method', Icons.card_giftcard),
       ValueListenableBuilder<bool>(
         valueListenable: PermanentLogoService.instance.entitled,
         builder: (context, entitled, _) {
@@ -9852,7 +9852,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ],
       ),
       if (_logoVideoKeyPickArmed && _logoVideoKeyStillPath != null) ...[
-        const _NsSection('picker', 'Picker', Icons.touch_app_outlined),
+        const _NsSection('picker', 'Picker', Icons.touch_app),
         LayoutBuilder(
           builder: (context, constraints) {
             final boxW = constraints.maxWidth;
@@ -10514,7 +10514,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ),
       ],
       if (photo != null) ...[
-        const _NsSection('custom', 'Custom', Icons.palette_outlined),
+        const _NsSection('custom', 'Custom', Icons.palette),
         // v1.33.0 (user ask): the colour PICKER — choose the
         // background colour yourself and key it out. A tap on
         // a swatch applies that colour at once; the rainbow
@@ -10622,7 +10622,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ),
       ],
       if (photo != null && _reporterKeyPickArmed && sourcePath != null) ...[
-        const _NsSection('picker', 'Picker', Icons.touch_app_outlined),
+        const _NsSection('picker', 'Picker', Icons.touch_app),
         LayoutBuilder(
           builder: (context, constraints) {
             final boxW = constraints.maxWidth;
@@ -11225,7 +11225,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ),
         ],
       ),
-      const _NsSection('store', 'Store', Icons.store_outlined),
+      const _NsSection('store', 'Store', Icons.storefront_outlined),
       // Build 12 (point #9a): the user's owned Online Store
       // audio — playable here through the store's ONE preview
       // player (no second player) and selectable as the
@@ -11391,7 +11391,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       // player" cannot hold — one player cannot sit in two
       // sections — and Music with the player would still
       // scroll. All keys and controllers are unchanged.
-      const _NsSection('text', 'Text', Icons.text_fields_outlined),
+      const _NsSection('text', 'Text', Icons.text_fields),
       TextField(
         key: const Key('voiceTehreerField'),
         controller: _tehreerController,
@@ -11762,7 +11762,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ),
       ),
       const SizedBox(height: 6),
-      const _NsSection('about', 'About', Icons.info_outline),
+      const _NsSection('about', 'About', Icons.info),
       Text(
         project.voiceoverDurationSec == null
             ? 'Every word has its own time — after the voiceover is created '
@@ -11776,6 +11776,18 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       ),
     ]);
   }
+
+  // KEEP-REFERENCE (Patch #3, News Studio Bug 6): the SEO button was
+  // removed from this panel, and its icon [Icons.trending_up_outlined]
+  // (U+F462) is no longer used by any widget. This list exists ONLY so
+  // the icon glyph stays in the tree-shaken MaterialIcons font: the
+  // 1.33.0 release font is 50,280 B / 389 glyphs, and without this
+  // glyph the patch font shrinks to 50,192 B / 388 glyphs, which
+  // Shorebird rejects as an asset diff. Do NOT remove this reference
+  // (or the read in [_exportPanel] that keeps it referenced).
+  static const List<IconData> _keptIconsForFontSubset = <IconData>[
+    Icons.trending_up_outlined,
+  ];
 
   /// Export panel (Bug 5): the Library Transition picker (#52 —
   /// applied between the clips in the export) + the export form
@@ -11795,17 +11807,25 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// drift. 'More' is just the frame-export action + the intro
   /// state row — no SEO, no second page.
   Widget _exportPanel(ChannelPreset preset, NewsProject project) {
+    // Keeps [_keptIconsForFontSubset] referenced in release builds
+    // (see above): the release kernel's tree-shaker drops fields
+    // that nothing reads, so only a real read keeps this list —
+    // and its icon glyph — in the tree-shaken font. (An assert
+    // alone does not work: asserts are stripped from the release
+    // kernel, so the field would still be dropped.) No runtime
+    // effect: the length is read and discarded.
+    _keptIconsForFontSubset.length;
     final controller = _exportController ??= ExportPanelController(
       project: project,
       preset: preset,
     );
     controller.bind(project: project, preset: preset);
     return _panelShell('Export', [
-      const _NsSection('export', 'Export', Icons.outbox_outlined),
+      const _NsSection('export', 'Export', Icons.share),
       ExportActionView(controller: controller),
       const SizedBox(height: 12),
       ExportEstimateView(controller: controller),
-      const _NsSection('quality', 'Quality', Icons.hd_outlined),
+      const _NsSection('quality', 'Quality', Icons.high_quality),
       ExportQualityPicker(controller: controller),
       const SizedBox(height: 16),
       ExportAspectPicker(controller: controller),
@@ -11816,7 +11836,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       const _NsSection(
         'transition',
         'Transition',
-        Icons.auto_awesome_motion_outlined,
+        Icons.auto_awesome,
       ),
       const Text(
         'Transition (Library) — between clips',
@@ -11833,11 +11853,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         },
         emptyNote: 'No Library transition yet.',
       ),
-      const _NsSection('music', 'Music', Icons.music_note_outlined),
+      const _NsSection('music', 'Music', Icons.music_note),
       ExportMusicPicker(project: project),
       const _NsSection('poster', 'Poster', Icons.image_outlined),
       ExportPosterContent(project: project, preset: preset),
-      const _NsSection('more', 'More', Icons.more_horiz_outlined),
+      const _NsSection('more', 'More', Icons.more_vert),
       const ExportIntroRow(),
       const SizedBox(height: 12),
       // Build 5 (v1.5.7): the retired Template & Studio screen's
