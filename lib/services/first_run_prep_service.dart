@@ -138,7 +138,6 @@ class FirstRunPrepService {
     'fns_udnie': 'Artistic style — Udnie',
     'fns_mosaic': 'Artistic style — Mosaic',
     'fns_rain': 'Artistic style — Rain',
-    'dfn3': 'Video denoise model',
     'rnnoise_models': 'Noise reduction model (RNNoise)',
     // v1.30.0 — free photo upgrades (packs registered in
     // ModelPackService; the prep list derives from the registry,

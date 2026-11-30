@@ -27,8 +27,10 @@
 /// users' audio — so per the build contract's rule ("never ship a
 /// guessed DSP port"), [enhanceVoice] ships an ffmpeg chain instead:
 /// high-pass -> afftdn denoise -> presence EQ -> gentle compression
-/// -> loudnorm. The DFN3 pack stays registered in ModelPackService
-/// for the release that ports + verifies the pipeline on-device.
+/// -> loudnorm. v1.33.0: the DFN3 pack was dropped from
+/// ModelPackService (8.6 MB, unused — no tool ever claimed it). If the
+/// DSP pipeline is ever ported + verified on-device, re-register the
+/// pack (its four files were mirrored on nigraantv.xyz/apps/models/).
 ///
 /// Both methods NEVER throw: false means "could not enhance, keep
 /// the original file".

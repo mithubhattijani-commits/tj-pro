@@ -171,8 +171,12 @@ void main() {
         catalogue: catalogue,
         diskFiles: disk,
       );
-      // Corrupt exactly one file of one real pack (dfn3/config.ini).
-      disk['dfn3'] = <String, int>{...disk['dfn3']!, 'config.ini': 999};
+      // Corrupt exactly one file of one real pack
+      // (rnnoise_models/cb.rnnn — the smallest pack).
+      disk['rnnoise_models'] = <String, int>{
+        ...disk['rnnoise_models']!,
+        'cb.rnnn': 999,
+      };
       final actions = VaultPlanner.plan(
         catalogue: catalogue,
         manifest: manifest,
@@ -181,14 +185,14 @@ void main() {
       final repairs =
           actions.where((a) => a.type == VaultActionType.repair).toList();
       expect(repairs.length, 1);
-      expect(repairs.single.packId, 'dfn3');
-      expect(repairs.single.files, ['config.ini']);
+      expect(repairs.single.packId, 'rnnoise_models');
+      expect(repairs.single.files, ['cb.rnnn']);
       expect(
         actions.where((a) => a.type == VaultActionType.download),
         isEmpty,
       );
       for (final a in actions) {
-        if (a.packId != 'dfn3') {
+        if (a.packId != 'rnnoise_models') {
           expect(a.type, VaultActionType.keep, reason: a.packId);
         }
       }
@@ -197,7 +201,8 @@ void main() {
     test('(d) manifest corrupt -> complete packs adopt, '
         'zero downloads', () {
       final disk = fullDisk(catalogue);
-      final corrupt = VaultManifest.tryDecode('{"packs":{"dfn3":');
+      final corrupt =
+          VaultManifest.tryDecode('{"packs":{"rnnoise_models":');
       expect(corrupt, isNull);
       final actions = VaultPlanner.plan(
         catalogue: catalogue,

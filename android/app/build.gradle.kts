@@ -99,6 +99,14 @@ android {
     packaging {
         jniLibs {
             pickFirsts.add("**/libonnxruntime.so")
+            // APP SIZE (v1.33.0): the Khronos Vulkan validation layer
+            // (libVkLayer_khronos_validation.so, 14.5 MB per ABI in the
+            // debug v1.31.0 APK) is debug-only — no code in the app ever
+            // enables VK_LAYER_KHRONOS_validation, and release builds
+            // skip it. Exclude it so no dependency can reintroduce it.
+            // (In a release build the layer is normally absent already,
+            // so this is a guard, not a new saving — see the size report.)
+            excludes.add("**/libVkLayer_khronos_validation.so")
         }
     }
 }
