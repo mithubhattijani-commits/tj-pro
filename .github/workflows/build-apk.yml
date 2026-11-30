@@ -21,7 +21,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      # Shorebird (v1.32.0+): releases are built with Shorebird's Flutter
+      # Shorebird (v1.33.0+): releases are built with Shorebird's Flutter
       # fork so later Dart fixes can ship as over-the-air patches.
       # Flutter 3.47.9 = same Dart 3.13.7 as the 3.47.8 the app ran on.
       # NOTE: setup-shorebird@v1 has NO flutter-version input (its only
@@ -70,7 +70,7 @@ jobs:
         run: |
           # Option A: Shorebird does not support --split-per-abi, so each
           # ABI is its own Shorebird release with its own build number
-          # (1051/2051/4051 — the same version-code formula as before).
+          # (1052/2052/4052 — the same version-code formula as before).
           # Sequential: concurrent flutter builds in one checkout clash
           # on build/. Each command builds the APK and uploads the
           # release to Shorebird. `shorebird release` has no --debug
@@ -87,7 +87,7 @@ jobs:
           # Idempotency (run #285): `shorebird release` has no
           # force/overwrite option — re-running against releases that
           # already exist fails with exit 70 ("It looks like you have an
-          # existing android release for version 1.32.0+1051. Please bump
+          # existing android release for version 1.33.0+1052. Please bump
           # your version number and try again."). A re-run must still
           # produce the per-ABI APKs for Verify/Upload, so each ABI goes
           # through release_one(): try `shorebird release` first; if the
@@ -113,10 +113,10 @@ jobs:
             local log="/tmp/shorebird-release-${build_number}.log"
             rm -f "$log"
             if shorebird release android --artifact apk --target-platform "$platform" --build-number "$build_number" --flutter-version 3.47.9 --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID" >"$log" 2>&1; then
-              echo "Published Shorebird release 1.32.0+${build_number}"
+              echo "Published Shorebird release 1.33.0+${build_number}"
               cat "$log"
             elif grep -qF "existing android release" "$log"; then
-              echo "Release 1.32.0+${build_number} already exists — building its APK without creating a release"
+              echo "Release 1.33.0+${build_number} already exists — building its APK without creating a release"
               cat "$log"
               if grep -qF "Built $apk" "$log" && [ -f "$apk" ] && [ "$(stat -c%s "$apk")" -gt 50000000 ]; then
                 echo "Reusing the APK the release command just built ($apk)"
@@ -125,16 +125,16 @@ jobs:
                 flutter build apk --release --target-platform "$platform" --build-number "$build_number" --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
               fi
             else
-              echo "ERROR: shorebird release failed for 1.32.0+${build_number} for a reason other than an existing release:" >&2
+              echo "ERROR: shorebird release failed for 1.33.0+${build_number} for a reason other than an existing release:" >&2
               cat "$log" >&2
               return 1
             fi
             cp "$apk" "$dest"
             ls -lh "$dest"
           }
-          release_one android-arm 1051 armeabi-v7a
-          release_one android-arm64 2051 arm64-v8a
-          release_one android-x64 4051 x86_64
+          release_one android-arm 1052 armeabi-v7a
+          release_one android-arm64 2052 arm64-v8a
+          release_one android-x64 4052 x86_64
           ls -lh build/app/outputs/flutter-apk/app-*-release.apk
       - name: Verify APKs
         env:
@@ -160,18 +160,18 @@ jobs:
             unzip -t "$APK" | tail -3
             "$AAPT2" dump badging "$APK" > badging.txt
             cat badging.txt
-            grep -F "package: name='com.tjpro.app' versionCode='$EXPECTED_CODE' versionName='1.32.0'" badging.txt
+            grep -F "package: name='com.tjpro.app' versionCode='$EXPECTED_CODE' versionName='1.33.0'" badging.txt
             grep -F "sdkVersion:'24'" badging.txt
             grep -F "targetSdkVersion:'36'" badging.txt
             grep -F "application-label:'Jaani Studio'" badging.txt
             "$APKSIGNER" verify --print-certs "$APK" | tee certs.txt
             ACTUAL_DIGEST=$(grep "Signer #1 certificate SHA-256 digest" certs.txt | awk '{print $NF}' | tr -d ':' | tr '[:upper:]' '[:lower:]')
             if [ "$ACTUAL_DIGEST" != "$EXPECTED_SIGNER_SHA256" ]; then echo "SIGNER MISMATCH on $APK: got $ACTUAL_DIGEST want $EXPECTED_SIGNER_SHA256"; exit 1; fi
-            echo "VERIFY OK: $APK versionCode=$EXPECTED_CODE versionName=1.32.0 signer matches TJ Pro day-1 key"
+            echo "VERIFY OK: $APK versionCode=$EXPECTED_CODE versionName=1.33.0 signer matches TJ Pro day-1 key"
           }
-          verify_one build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk 1051 lib/armeabi-v7a/libapp.so
-          verify_one build/app/outputs/flutter-apk/app-arm64-v8a-release.apk 2051 lib/arm64-v8a/libapp.so
-          verify_one build/app/outputs/flutter-apk/app-x86_64-release.apk 4051 lib/x86_64/libapp.so
+          verify_one build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk 1052 lib/armeabi-v7a/libapp.so
+          verify_one build/app/outputs/flutter-apk/app-arm64-v8a-release.apk 2052 lib/arm64-v8a/libapp.so
+          verify_one build/app/outputs/flutter-apk/app-x86_64-release.apk 4052 lib/x86_64/libapp.so
           echo "VERIFY OK: all 3 split APKs match package/version/SDKs/signer"
       - name: Upload APKs to Release
         env:
