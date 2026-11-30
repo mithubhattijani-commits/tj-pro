@@ -9,11 +9,11 @@
 ///      choice.
 ///   2. ONE LAYOUT, NO SCROLL: [Logo3dPartsPanel] shows
 ///      EVERY part's controls in one fixed panel — part
-///      strip, rotate, move, scale, spin, style/motion,
-///      layer, save — without the user having to scroll
-///      down to find an option. The panel is a plain Column
-///      (no ScrollView anywhere); its height is fixed by
-///      its content and verified by widget test.
+///      strip, animation mode, rotate, move, scale, spin,
+///      style/motion, layer, save — without the user having
+///      to scroll down to find an option. The panel is a plain
+///      Column (no ScrollView anywhere); its height is fixed
+///      by its content and verified by widget test.
 ///
 /// The panel edits [LogoPart]s (the app's own parts model)
 /// and the big preview above it paints them with the same
@@ -225,6 +225,8 @@ class Logo3dPartsPanel extends StatefulWidget {
     super.key,
     required this.parts,
     required this.detected,
+    required this.scene,
+    required this.onSceneChanged,
     required this.onPartsChanged,
     required this.onRedetect,
     required this.onClose,
@@ -240,6 +242,16 @@ class Logo3dPartsPanel extends StatefulWidget {
 
   /// The raw detection (colours + shares for the chips).
   final List<Logo3dDetectedPart> detected;
+
+  /// The parts SCENE — the host owns it; the animation mode
+  /// lives here and the panel reports mode changes through
+  /// [onSceneChanged]. The preview above the panel paints
+  /// from this same scene, so the choice is visible at once.
+  final LogoPartsScene scene;
+
+  /// The host updates its scene when the user picks an
+  /// animation mode.
+  final ValueChanged<LogoPartsScene> onSceneChanged;
 
   final ValueChanged<List<LogoPart>> onPartsChanged;
 
@@ -431,6 +443,39 @@ class _Logo3dPartsPanelState extends State<Logo3dPartsPanel> {
     _report();
   }
 
+  /// MANUAL COUNT: the user picks how many parts the logo
+  /// should have — auto-detect proposes, the user disposes.
+  /// Fewer merges the closest pair, more splits the biggest
+  /// part ([adjustLogoPartsToCount]). A part whose box
+  /// changed gets a fresh baseline (its move/scale aids
+  /// reset, like a re-detect); untouched parts keep theirs.
+  void _setPartCount(int count) {
+    final before = {for (final p in _parts) p.id: p.box};
+    final adjusted = adjustLogoPartsToCount(_parts, count);
+    if (adjusted.length == _parts.length) return;
+    setState(() {
+      _parts = adjusted;
+      for (final part in _parts) {
+        final old = before[part.id];
+        final changed = old == null ||
+            old.x != part.box.x ||
+            old.y != part.box.y ||
+            old.w != part.box.w ||
+            old.h != part.box.h;
+        if (changed) {
+          _baselines[part.id] = part.box;
+          _scales[part.id] = 1.0;
+          _offsets[part.id] = Offset.zero;
+        }
+      }
+      if (_selectedId == null ||
+          !_parts.any((p) => p.id == _selectedId)) {
+        _selectedId = _parts.isEmpty ? null : _parts.first.id;
+      }
+    });
+    _report();
+  }
+
   Color? _chipColor(int index) {
     if (index >= widget.detected.length) return null;
     final argb = widget.detected[index].colorArgb;
@@ -486,6 +531,109 @@ class _Logo3dPartsPanelState extends State<Logo3dPartsPanel> {
             ),
           ],
         ),
+        // MANUAL COUNT: the user picks how many parts the
+        // logo should have (UTV / News / HD = 3). Fewer
+        // merges the closest pair, more splits the biggest.
+        Row(
+          children: [
+            const Text(
+              'Parts:',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            IconButton(
+              key: const Key('logo3dPartsCountMinus'),
+              icon: const Icon(Icons.remove, size: 18),
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(
+                minWidth: 32,
+                minHeight: 32,
+              ),
+              tooltip: 'Fewer parts (merge closest)',
+              onPressed: _parts.length <= 1
+                  ? null
+                  : () => _setPartCount(_parts.length - 1),
+            ),
+            Text(
+              '${_parts.length}',
+              key: const Key('logo3dPartsCountLabel'),
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            IconButton(
+              key: const Key('logo3dPartsCountPlus'),
+              icon: const Icon(Icons.add, size: 18),
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(
+                minWidth: 32,
+                minHeight: 32,
+              ),
+              tooltip: 'More parts (split biggest)',
+              onPressed: _parts.length >= kLogo3dImportMaxParts
+                  ? null
+                  : () => _setPartCount(_parts.length + 1),
+            ),
+            const Expanded(
+              child: Text(
+                'Auto-detected — set the count yourself.',
+                style: TextStyle(fontSize: 11, color: Colors.grey),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        // ANIMATION MODE (2026-11-30): AFTER the parts are
+        // set, the user chooses how the logo animates — the
+        // whole logo as the 3D cube, or from the front with
+        // the parts turning one by one (each part flipping
+        // up/down in its own turn). Only when parts exist.
+        if (_parts.isNotEmpty) ...[
+          Row(
+            children: [
+              const Text(
+                'Animation:',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(width: 8),
+              // The chips flow inside the Expanded, so the row
+              // never overflows on a narrow phone. Three
+              // choices: Cube (whole logo as the cube), Front
+              // (parts one by one, up/down), Ek saath (all
+              // parts on their own settings at once — the
+              // Builds 1–3 animation).
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final (mode, label, key)
+                        in <(String, String, String)>[
+                      (kLogoAnimModeCube, 'Cube', 'logo3dAnimModeCube'),
+                      (kLogoAnimModeFront, 'Front', 'logo3dAnimModeFront'),
+                      (kLogoAnimModeAll, 'Ek saath', 'logo3dAnimModeAll'),
+                    ])
+                      ChoiceChip(
+                        key: Key(key),
+                        visualDensity: VisualDensity.compact,
+                        label: Text(label),
+                        selected: widget.scene.animationMode == mode,
+                        onSelected: (_) => widget.onSceneChanged(
+                          widget.scene.copyWith(animationMode: mode),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const Text(
+            'Cube: poora logo cube ki tarah ghoome. Front: har hissa '
+            'ek ek kar ke upar/neeche ghoome. Ek saath: sab ek saath '
+            '(purana style).',
+            style: TextStyle(fontSize: 11, color: Colors.grey),
+          ),
+          const SizedBox(height: 4),
+        ],
         // Part strip: one chip per part (colour swatch +
         // name + a spin dot when it spins).
         SizedBox(

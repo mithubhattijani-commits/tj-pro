@@ -105,6 +105,49 @@ String normalizeLogoPartsBase(String? raw) => raw == kLogoPartsBaseNone
         ? kLogoPartsBaseGhost
         : kLogoPartsBaseCut;
 
+/// ANIMATION MODE (2026-11-30, the user's order): AFTER the
+/// parts are set, the USER chooses how the logo animates —
+/// it is never decided for him.
+/// 'cube' — the whole logo turns as the 3D CUBE (front +
+/// side faces, the user's 2026-11-25 order); the defined
+/// parts are kept and saved, but they do not animate.
+/// 'front' — the logo shows from the FRONT and its parts
+/// turn ONE BY ONE, each part flipping up/down in its own
+/// turn of the 12 s loop, in list order (UTV, then News,
+/// then HD).
+/// 'all' — every part turns on its OWN settings at once
+/// (speed, direction, motion, delay) — the Builds 1–3
+/// animation, and the default: saves written before the
+/// choice existed, and fresh setups, keep the animation
+/// they already had. In Front mode a part's speed/motion/
+/// delay do not apply (the slot IS the timing), so this
+/// mode is what keeps the Rotate tab's controls live.
+const String kLogoAnimModeCube = 'cube';
+const String kLogoAnimModeFront = 'front';
+const String kLogoAnimModeAll = 'all';
+
+/// Normalises a stored mode — anything unknown (including
+/// saves written before the choice existed) reads as 'all',
+/// the Builds 1–3 behaviour.
+String normalizeLogoAnimMode(String? raw) => raw == kLogoAnimModeCube
+    ? kLogoAnimModeCube
+    : raw == kLogoAnimModeFront
+        ? kLogoAnimModeFront
+        : kLogoAnimModeAll;
+
+/// True when the defined [parts] animate AS PARTS (front
+/// mode) instead of the whole logo turning as the cube —
+/// the one decision behind the preview, the export frames
+/// and the permanent-logo export, so they can never drift.
+/// No parts → false (there is nothing to animate as parts,
+/// the cube shows — the pre-parts behaviour, unchanged).
+bool logoPartsAnimateAsParts(
+  List<LogoPart> parts,
+  LogoPartsScene? scene,
+) =>
+    parts.isNotEmpty &&
+    normalizeLogoAnimMode(scene?.animationMode) != kLogoAnimModeCube;
+
 /// Glow motion modes (Option 32): 'static' — the glow just
 /// sits there; 'pulse' — it breathes (its strength swells
 /// and settles); 'spin' — it turns very slowly around the
@@ -531,6 +574,7 @@ class LogoPartsScene {
     String easing = kLogoEasingSmooth,
     int exportSize = kLogoPartsExportSizeDefault,
     double keyingStrength = kLogoKeyingStrengthDefault,
+    String animationMode = kLogoAnimModeAll,
   })  : glowIntensity = glowIntensity.clamp(0, 1).toDouble(),
         glowSpread = glowSpread.clamp(0, 1).toDouble(),
         glowMotion = normalizeLogoGlowMotion(glowMotion),
@@ -538,7 +582,8 @@ class LogoPartsScene {
         sweepSpeed = sweepSpeed.clamp(0, 1).toDouble(),
         easing = normalizeLogoEasing(easing),
         exportSize = normalizeLogoPartsExportSize(exportSize),
-        keyingStrength = keyingStrength.clamp(0, 1).toDouble();
+        keyingStrength = keyingStrength.clamp(0, 1).toDouble(),
+        animationMode = normalizeLogoAnimMode(animationMode);
 
   /// Glow layer on/off (Option 28).
   bool glowOn;
@@ -594,6 +639,13 @@ class LogoPartsScene {
   /// exact tolerance Builds 1–2 always used.
   double keyingStrength;
 
+  /// ANIMATION MODE (2026-11-30): [kLogoAnimModeCube],
+  /// [kLogoAnimModeFront] or [kLogoAnimModeAll] — the user's
+  /// choice, made AFTER the parts are set, of how the logo
+  /// animates. 'all' is the default (the Builds 1–3
+  /// simultaneous animation, unchanged).
+  String animationMode;
+
   LogoPartsScene copyWith({
     bool? glowOn,
     int? glowColorArgb,
@@ -607,6 +659,7 @@ class LogoPartsScene {
     String? easing,
     int? exportSize,
     double? keyingStrength,
+    String? animationMode,
   }) =>
       LogoPartsScene(
         glowOn: glowOn ?? this.glowOn,
@@ -621,6 +674,7 @@ class LogoPartsScene {
         easing: easing ?? this.easing,
         exportSize: exportSize ?? this.exportSize,
         keyingStrength: keyingStrength ?? this.keyingStrength,
+        animationMode: animationMode ?? this.animationMode,
       );
 
   Map<String, dynamic> toJson() => {
@@ -635,6 +689,7 @@ class LogoPartsScene {
         'easing': easing,
         'exportSize': exportSize,
         'keyingStrength': keyingStrength,
+        'animationMode': animationMode,
       };
 
   /// Defaults for anything missing — a Build 1 payload has
@@ -659,6 +714,10 @@ class LogoPartsScene {
           (j['exportSize'] as num?)?.toInt() ?? kLogoPartsExportSizeDefault,
       keyingStrength: (j['keyingStrength'] as num?)?.toDouble() ??
           kLogoKeyingStrengthDefault,
+      // Animation mode (2026-11-30) — saves written before
+      // the choice existed read as 'all' (the simultaneous
+      // parts animation they already had).
+      animationMode: j['animationMode'] as String? ?? kLogoAnimModeAll,
     );
   }
 
@@ -675,7 +734,8 @@ class LogoPartsScene {
       other.sweepSpeed == sweepSpeed &&
       other.easing == easing &&
       other.exportSize == exportSize &&
-      other.keyingStrength == keyingStrength;
+      other.keyingStrength == keyingStrength &&
+      other.animationMode == animationMode;
 
   @override
   int get hashCode => Object.hash(
@@ -690,6 +750,7 @@ class LogoPartsScene {
         easing,
         exportSize,
         keyingStrength,
+        animationMode,
       );
 }
 
@@ -826,7 +887,8 @@ String logoPartsVariantKey({
       '|scene:${scene.glowOn ? 1 : 0}:${scene.glowColorArgb}'
       ':${scene.glowIntensity}:${scene.glowSpread}:${scene.glowMotion}'
       ':${scene.baseMode}:${scene.sweepOn ? 1 : 0}:${scene.sweepSpeed}'
-      ':${scene.easing}:${scene.exportSize}:${scene.keyingStrength}',
+      ':${scene.easing}:${scene.exportSize}:${scene.keyingStrength}'
+      ':${scene.animationMode}',
     );
   }
   return b.toString();
@@ -880,6 +942,9 @@ LogoPart mergeLogoParts(LogoPart a, LogoPart b) => LogoPart(
       swingDeg: a.swingDeg,
       pulseOn: a.pulseOn,
       pulseStrength: a.pulseStrength,
+      // A merged part keeps a's fixed tilt — a merge must
+      // never silently straighten a part the user tilted.
+      angleOffsetDeg: a.angleOffsetDeg,
     );
 
 /// SPLIT (Option 11): one part becomes TWO — its box cut
@@ -904,11 +969,58 @@ List<LogoPart> splitLogoPart(LogoPart part) {
         swingDeg: part.swingDeg,
         pulseOn: part.pulseOn,
         pulseStrength: part.pulseStrength,
+        // Both halves keep the part's fixed tilt.
+        angleOffsetDeg: part.angleOffsetDeg,
       );
   return [
     halfPart('1', LogoBox(x: b.x, y: b.y, w: half, h: b.h)),
     halfPart('2', LogoBox(x: b.x + half, y: b.y, w: half, h: b.h)),
   ];
+}
+
+/// MANUAL PART COUNT: the user picks how many parts the logo
+/// should have — the auto-detect proposes, the user disposes.
+/// Too many → the closest pair merges (nearest box centres,
+/// repeated until the count is reached, so a wordmark's
+/// letters join first); too few → the biggest part splits in
+/// half (left/right, repeated). Pure geometry on the app's
+/// own parts model — no file work, no re-detection. The count
+/// clamps to 1..12 (the detector's own cap); an empty list
+/// stays empty.
+List<LogoPart> adjustLogoPartsToCount(
+  List<LogoPart> parts,
+  int count,
+) {
+  final target = count.clamp(1, 12);
+  if (parts.isEmpty) return const [];
+  final list = [...parts];
+  while (list.length > target) {
+    var bestI = 0;
+    var bestJ = 1;
+    var bestD = double.infinity;
+    for (var i = 0; i < list.length; i++) {
+      for (var j = i + 1; j < list.length; j++) {
+        final dx = list[i].box.centreX - list[j].box.centreX;
+        final dy = list[i].box.centreY - list[j].box.centreY;
+        final d = dx * dx + dy * dy;
+        if (d < bestD) {
+          bestD = d;
+          bestI = i;
+          bestJ = j;
+        }
+      }
+    }
+    list[bestI] = mergeLogoParts(list[bestI], list[bestJ]);
+    list.removeAt(bestJ);
+  }
+  while (list.length < target) {
+    var big = 0;
+    for (var i = 1; i < list.length; i++) {
+      if (list[i].box.area > list[big].box.area) big = i;
+    }
+    list.replaceRange(big, big + 1, splitLogoPart(list[big]));
+  }
+  return list;
 }
 
 /// SEQUENCE (Option 25): one tap staggers every part's start

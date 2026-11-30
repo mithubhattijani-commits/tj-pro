@@ -26,9 +26,9 @@ library;
 
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import 'ffmpeg_service.dart';
@@ -69,6 +69,16 @@ const int kLogoKeyFps = 12;
 /// = 96 frames max — a logo loop longer than that is a video,
 /// not a bug).
 const double kLogoKeyMaxSeconds = 8;
+
+/// Longest edge of a STILL image decoded by [LogoKeyService]
+/// (v1.33.0 reporter fix): the reporter photo and logo stills
+/// were decoded at FULL camera resolution (a 12 MP photo = a
+/// ~48 MB RGBA buffer) and then keyed pixel-by-pixel on the UI
+/// thread — a multi-second freeze, and on a loaded phone the
+/// same memory pressure that kills the BG job. 2048 px matches
+/// the reporter matte cap (2048 px long edge) and is far beyond
+/// what either the reporter corner or a logo block shows.
+const int kLogoKeyStillMaxLongEdge = 2048;
 
 class LogoKeyService {
   /// Pure border sampling: given raw RGBA [bytes] of a
@@ -186,14 +196,82 @@ class LogoKeyService {
     return out;
   }
 
+  /// Image dimensions from the file header (PNG + JPEG) without
+  /// decoding — so [decodeImageFile] can cap ONLY images that
+  /// are actually larger than the cap. The codec scales to the
+  /// target box BOTH ways: it UPSCALES small images to fill it
+  /// (a 64 px logo came back 2048 px, which broke the v1270
+  /// chroma test's pixel math). Null when the format is not
+  /// recognised (GIF/WebP/HEIC/…) — the caller then decodes
+  /// uncapped, the old behaviour.
+  static ({int width, int height})? _imageDimensions(Uint8List bytes) {
+    // PNG: 8-byte signature, then the IHDR chunk — width/height
+    // are big-endian uint32 at offsets 16/20.
+    if (bytes.length >= 24 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 && // P
+        bytes[2] == 0x4E && // N
+        bytes[3] == 0x47 && // G
+        bytes[4] == 0x0D &&
+        bytes[5] == 0x0A &&
+        bytes[6] == 0x1A &&
+        bytes[7] == 0x0A) {
+      final w = (bytes[16] << 24) |
+          (bytes[17] << 16) |
+          (bytes[18] << 8) |
+          bytes[19];
+      final h = (bytes[20] << 24) |
+          (bytes[21] << 16) |
+          (bytes[22] << 8) |
+          bytes[23];
+      if (w > 0 && h > 0) return (width: w, height: h);
+      return null;
+    }
+    // JPEG: SOI marker, then segments; a SOF0/SOF2 segment holds
+    // height/width as big-endian uint16 at +5/+7.
+    if (bytes.length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
+      var i = 2;
+      while (i + 9 < bytes.length) {
+        if (bytes[i] != 0xFF) return null;
+        final marker = bytes[i + 1];
+        if (marker == 0xD9 || marker == 0xDA) return null; // EOI / SOS
+        final len = (bytes[i + 2] << 8) | bytes[i + 3];
+        if (len < 2 || i + len >= bytes.length) return null;
+        if (marker == 0xC0 || marker == 0xC2) {
+          final h = (bytes[i + 5] << 8) | bytes[i + 6];
+          final w = (bytes[i + 7] << 8) | bytes[i + 8];
+          if (w > 0 && h > 0) return (width: w, height: h);
+          return null;
+        }
+        i += 2 + len;
+      }
+    }
+    return null;
+  }
+
   /// Decodes an image file to raw RGBA bytes (null on any
-  /// failure — callers fail soft).
+  /// failure — callers fail soft). v1.33.0: the decode is capped
+  /// at [kLogoKeyStillMaxLongEdge] — but ONLY for images larger
+  /// than the cap (see [_imageDimensions]): the codec upscales
+  /// small images to the target box, so a small logo must decode
+  /// at its native size. Callers work in fractions of the
+  /// image, so sampling and keying are unaffected by the cap.
   static Future<({Uint8List rgba, int width, int height})?> decodeImageFile(
     File image,
   ) async {
     try {
       final bytes = await image.readAsBytes();
-      final codec = await ui.instantiateImageCodec(bytes);
+      final dims = _imageDimensions(bytes);
+      final codec =
+          dims != null &&
+                  (dims.width > kLogoKeyStillMaxLongEdge ||
+                      dims.height > kLogoKeyStillMaxLongEdge)
+              ? await ui.instantiateImageCodec(
+                  bytes,
+                  targetWidth: kLogoKeyStillMaxLongEdge,
+                  targetHeight: kLogoKeyStillMaxLongEdge,
+                )
+              : await ui.instantiateImageCodec(bytes);
       final frame = await codec.getNextFrame();
       final img = frame.image;
       try {
@@ -247,6 +325,23 @@ class LogoKeyService {
         decoded.rgba[o + 2];
   }
 
+  /// [compute] entry point for [keyOutColor]: the pixel loop
+  /// runs on a background isolate, so keying a large photo no
+  /// longer freezes the UI thread (the old code keyed on the UI
+  /// thread at full resolution). The record is the single
+  /// message `compute` carries.
+  static Uint8List _keyOutColorIsolate(
+    (Uint8List rgba, int width, int height, int keyArgb, double tolerance) m,
+  ) {
+    return keyOutColor(
+      m.$1,
+      m.$2,
+      m.$3,
+      keyArgb: m.$4,
+      tolerance: m.$5,
+    );
+  }
+
   /// Keys [source]'s [keyArgb] background out and writes the
   /// result as a PNG to [out]. The source file is never
   /// modified. Returns false on any failure (fail-soft).
@@ -259,12 +354,15 @@ class LogoKeyService {
     try {
       final decoded = await decodeImageFile(source);
       if (decoded == null) return false;
-      final keyed = keyOutColor(
-        decoded.rgba,
-        decoded.width,
-        decoded.height,
-        keyArgb: keyArgb,
-        tolerance: tolerance,
+      final keyed = await compute(
+        _keyOutColorIsolate,
+        (
+          decoded.rgba,
+          decoded.width,
+          decoded.height,
+          keyArgb,
+          tolerance,
+        ),
       );
       final png = await _rgbaToPng(keyed, decoded.width, decoded.height);
       if (png == null) return false;
