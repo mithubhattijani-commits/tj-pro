@@ -1,7 +1,7 @@
 name: Shorebird Patch (all 3 ABIs)
 
 # Manual patch workflow (Option A): one Dart fix -> 3 patches, one per ABI
-# release (1.32.0+1051 / +2051 / +4051). Run AFTER the fix is merged to
+# release (1.33.0+1052 / +2052 / +4052). Run AFTER the fix is merged to
 # main — the patch is built from main's code. No manifest, website or
 # version change is needed: users get the fix on their next app restart.
 # Patches are Dart-only: native code, assets, new plugins or a Flutter
@@ -12,9 +12,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Base version to patch (e.g. 1.32.0 — patches +1051/+2051/+4051)"
+        description: "Base version to patch (e.g. 1.33.0 — patches +1052/+2052/+4052)"
         required: true
-        default: "1.32.0"
+        default: "1.33.0"
       track:
         description: "Shorebird track"
         required: true
@@ -75,7 +75,7 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           GOOGLE_SERVER_CLIENT_ID: ${{ secrets.GOOGLE_SERVER_CLIENT_ID }}
         run: |
-          shorebird patch android --release-version "${{ inputs.version }}+1051" --track "${{ inputs.track }}" --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
-          shorebird patch android --release-version "${{ inputs.version }}+2051" --track "${{ inputs.track }}" --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
-          shorebird patch android --release-version "${{ inputs.version }}+4051" --track "${{ inputs.track }}" --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
-          echo "OK: patched ${{ inputs.version }}+1051/+2051/+4051 on track '${{ inputs.track }}'"
+          shorebird patch android --release-version "${{ inputs.version }}+1052" --track "${{ inputs.track }}" --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
+          shorebird patch android --release-version "${{ inputs.version }}+2052" --track "${{ inputs.track }}" --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
+          shorebird patch android --release-version "${{ inputs.version }}+4052" --track "${{ inputs.track }}" --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --dart-define=GOOGLE_SERVER_CLIENT_ID="$GOOGLE_SERVER_CLIENT_ID"
+          echo "OK: patched ${{ inputs.version }}+1052/+2052/+4052 on track '${{ inputs.track }}'"
