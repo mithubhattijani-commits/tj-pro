@@ -85,6 +85,24 @@ Future<void> _openMakerTool(WidgetTester tester, String id) async {
   _expectNoRenderError(tester, 'News Maker tool $id');
 }
 
+/// Opens one drill-down section of the open tool's panel by
+/// tapping its sub-bar item (drags the sub-bar rail until the
+/// item is built). §10 Item A: panels are split into sections.
+Future<void> _openSection(WidgetTester tester, String id) async {
+  final target = find.byKey(Key('makerSubBarItem-$id'));
+  final subBar = find.byKey(const Key('makerSubBar'));
+  for (var i = 0; i < 12; i++) {
+    if (target.evaluate().isNotEmpty) break;
+    await tester.drag(subBar, const Offset(-240, 0));
+    await tester.pump(const Duration(milliseconds: 60));
+  }
+  expect(target, findsOneWidget, reason: 'section $id not found');
+  await tester.ensureVisible(target);
+  await _frames(tester);
+  await tester.tap(target);
+  await _frames(tester);
+}
+
 void main() {
   setUpAll(() {
     _mockPathProvider();
@@ -229,6 +247,9 @@ void main() {
     testWidgets('Ticker panel, keyboard open, 360x740', (tester) async {
       await pumpMakerWithKeyboard(tester, const Size(360, 740), 350);
       await _openMakerTool(tester, 'ticker');
+      // §10 Item A (P3): the English field is in the 'English'
+      // section now, not the first ('Urdu') one.
+      await _openSection(tester, 'english');
       await tester.tap(find.byKey(const Key('englishTickerField')));
       await _frames(tester);
       expect(find.byKey(const Key('englishTickerField')), findsOneWidget);

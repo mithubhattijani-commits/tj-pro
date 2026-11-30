@@ -13,6 +13,10 @@ dependencies:
   image_picker: ^1.2.4
   image_cropper: ^13.0.0
   video_player: ^2.14.1
+  # Direct dependency: the Bug 1 regression test fakes the
+  # platform interface (FakeVideoPlayerPlatform) and imports it
+  # directly — it must not stay a transitive-only dependency.
+  video_player_platform_interface: ^6.9.0
   file_picker: ^13.2.0
   path_provider: ^2.1.6
   path: ^1.9.1

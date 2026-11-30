@@ -69,6 +69,10 @@ Future<void> _openMakerTool(WidgetTester tester, String id) async {
     await tester.pump(const Duration(milliseconds: 60));
   }
   expect(target, findsOneWidget, reason: 'maker tool $id not found');
+  // Built in the rail's cache extent is not visible: scroll it
+  // fully on screen first, or the tap lands off-screen.
+  await tester.ensureVisible(target);
+  await _frames(tester);
   await tester.tap(target);
   await _frames(tester);
   _expectNoRenderError(tester, 'News Maker tool $id');
@@ -205,6 +209,208 @@ void main() {
         'real project at textScale 1.3 renders without overflow '
         '(390x844)', (tester) async {
       await realProjectAt(tester, const Size(390, 844));
+    });
+  });
+
+  group('News Maker — no-scroll layout (§10 Item A)', () {
+    const tools = [
+      'template',
+      'media',
+      'elements',
+      'tehreer',
+      'ticker',
+      'ribbons',
+      'logo',
+      'reporter',
+      'audio',
+      'voice',
+      'captions',
+      'export',
+    ];
+
+    /// The panel host's scroll extent: the OUTERMOST Scrollable
+    /// under the keyed SingleChildScrollView (nested horizontal
+    /// rails are Scrollables too, so the first match in tree
+    /// order is the host). 0 means the whole section fits in
+    /// the viewport without scrolling.
+    double panelMaxScrollExtent(WidgetTester tester) {
+      final scrollable = find.descendant(
+        of: find.byKey(const Key('makerPanelScrollView')),
+        matching: find.byType(Scrollable),
+      );
+      expect(scrollable, findsWidgets,
+          reason: 'panel scroll view not found');
+      return tester
+          .state<ScrollableState>(scrollable.first)
+          .position
+          .maxScrollExtent;
+    }
+
+    void expectNoScroll(
+      WidgetTester tester,
+      String what,
+      List<String> failures,
+    ) {
+      final extent = panelMaxScrollExtent(tester);
+      if (extent != 0) {
+        failures.add('$what: maxScrollExtent $extent');
+      }
+      final error = tester.takeException();
+      if (error != null) {
+        failures.add('$what: render exception $error');
+      }
+    }
+
+    /// Every sub-bar section id for the open tool: drag the
+    /// horizontal sub-bar rail until no new item appears.
+    Future<List<String>> subBarSectionIds(WidgetTester tester) async {
+      final ids = <String>{};
+      final subBar = find.byKey(const Key('makerSubBar'));
+      for (var i = 0; i < 12; i++) {
+        for (final w in tester.widgetList<InkWell>(find.byType(InkWell))) {
+          final k = w.key;
+          if (k is ValueKey<String> &&
+              k.value.startsWith('makerSubBarItem-')) {
+            ids.add(k.value.substring('makerSubBarItem-'.length));
+          }
+        }
+        await tester.drag(subBar, const Offset(-240, 0));
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      return ids.toList();
+    }
+
+    Future<void> openSubBarSection(
+        WidgetTester tester, String id) async {
+      final target = find.byKey(Key('makerSubBarItem-$id'));
+      final subBar = find.byKey(const Key('makerSubBar'));
+      // The section-enumeration drag leaves the rail scrolled
+      // to the end — reset to the start first, then hunt left.
+      for (var i = 0; i < 12; i++) {
+        await tester.drag(subBar, const Offset(240, 0));
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      for (var i = 0; i < 12; i++) {
+        if (target.evaluate().isNotEmpty) break;
+        await tester.drag(subBar, const Offset(-240, 0));
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(target, findsOneWidget,
+          reason: 'sub-bar section $id not found');
+      await tester.ensureVisible(target);
+      await _frames(tester);
+      await tester.tap(target);
+      await _frames(tester);
+    }
+
+    Future<void> sweepNoScroll(
+      WidgetTester tester,
+      Size size,
+      ChannelPreset preset,
+      NewsProject project,
+      String tag,
+    ) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: NewsMakerScreen(
+            initialPreset: preset,
+            initialProject: project,
+          ),
+        ),
+      );
+      await _frames(tester);
+      _expectNoRenderError(tester, 'News Maker initial build ($tag $size)');
+      final failures = <String>[];
+      for (final id in tools) {
+        await _openMakerTool(tester, id);
+        final sections = await subBarSectionIds(tester);
+        // The first section is already selected on open.
+        expectNoScroll(
+          tester,
+          '$tag $size tool $id section '
+          '${sections.isEmpty ? id : sections.first}',
+          failures,
+        );
+        for (final section in sections.skip(1)) {
+          await openSubBarSection(tester, section);
+          expectNoScroll(
+            tester,
+            '$tag $size tool $id section $section',
+            failures,
+          );
+        }
+      }
+      expect(
+        failures,
+        isEmpty,
+        reason: '${failures.length} scrolling sections:\n'
+            '${failures.join('\n')}',
+      );
+    }
+
+    // Representative states (§10): clip present, reporter photo
+    // present, logo present (Background key section), PIP +
+    // Chroma enabled, breaking template. Store-audio-owned is
+    // NOT drivable here — StoreService loads owned items from
+    // the network and fails soft to empty in tests.
+    NewsProject richProject() {
+      return NewsProject.create()
+        ..tehreer = 'اسلام آباد: وزیراعظم نے نئے صوبوں کے قیام پر '
+            'کابینہ اجلاس طلب کر لیا، تمام جماعتوں سے مشاورت جاری ہے۔'
+        ..tickerText = 'تازہ ترین: ملک بھر میں موسم خشک، کراچی میں '
+            'گرمی کی شدت برقرار'
+        ..englishTickerText =
+            'Pakistan weather update: dry conditions across the '
+            'country, Karachi heat persists'
+        ..tickerLabel = 'BREAKING NEWS'
+        ..reporterName = 'Jaani Bhatti'
+        ..reporterPhotoPath = '/tmp/tj_pro_overflow/pixel.png'
+        ..clipPaths = ['/tmp/tj_pro_overflow/pixel.png']
+        ..voiceoverDurationSec = 42.0;
+    }
+
+    ChannelPreset richPreset() {
+      return ChannelPreset.nigraanTv()
+        ..templateKind = kTemplateBreaking
+        ..pipEnabled = true
+        ..chromaEnabled = true
+        ..logoPath = '/tmp/tj_pro_overflow/pixel.png';
+    }
+
+    testWidgets('rich project: no panel section scrolls (360x640)',
+        (tester) async {
+      await sweepNoScroll(
+        tester,
+        const Size(360, 640),
+        richPreset(),
+        richProject(),
+        'rich',
+      );
+    });
+
+    testWidgets('rich project: no panel section scrolls (360x800)',
+        (tester) async {
+      await sweepNoScroll(
+        tester,
+        const Size(360, 800),
+        richPreset(),
+        richProject(),
+        'rich',
+      );
+    });
+
+    testWidgets('empty project: no panel section scrolls (360x640)',
+        (tester) async {
+      await sweepNoScroll(
+        tester,
+        const Size(360, 640),
+        ChannelPreset.nigraanTv(),
+        NewsProject.create(),
+        'empty',
+      );
     });
   });
 

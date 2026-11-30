@@ -201,6 +201,165 @@ enum ChromaBackgroundKind {
   }
 }
 
+/// Time/date capsule styles (News Studio §9, v1.33.0): the
+/// capsule used to have NO style system at all — two hard-coded
+/// black looks, one per [ParityVariant] (final3 solid black,
+/// classic2 black + gold line). The 8 built-ins reuse the
+/// existing palette; the default is VARIANT-DERIVED, not a fixed
+/// id (else the current look changes): `''` (empty
+/// [ChannelPreset.capsuleStyleId]) = the design default —
+/// [blackSolid] for final3, [blackGold] for classic2 — exactly
+/// like [finalDesignRibbonColor] does. That keeps the historic
+/// look (and the parity goldens) byte-identical until the user
+/// picks a style.
+///
+/// A flat imported image can LOOK 3D (the user imports a
+/// rendered 3D-style PNG) — that is the small path ([custom]):
+/// the image is drawn behind the time/date. A TRULY ROTATING
+/// 3D capsule is DEFERRED (separate design decision — the
+/// ticking 2D text cannot be baked into a rotating frame loop).
+class CapsuleStyleDef {
+  const CapsuleStyleDef({
+    required this.id,
+    required this.label,
+    required this.bgColor,
+    required this.textColor,
+    required this.goldLine,
+    required this.radius,
+  });
+
+  final String id;
+
+  /// Picker label.
+  final String label;
+
+  /// Bar background as ARGB (e.g. 0xFF000000).
+  final int bgColor;
+
+  /// Time/date text colour as ARGB.
+  final int textColor;
+
+  /// Gold top line (classic2 only — final3's thin strip never
+  /// takes one; the renderers suppress it there).
+  final bool goldLine;
+
+  /// Bar corner radius in export `g.s` units (2 = the final3
+  /// strip's radius, 8 = the classic2 bar's radius). The
+  /// preview halves it (classic2 renders at 4 logical px).
+  final double radius;
+
+  /// Current final3 look: solid black, white text, no gold.
+  static const blackSolid = CapsuleStyleDef(
+    id: 'blackSolid',
+    label: 'Black',
+    bgColor: 0xFF000000,
+    textColor: 0xFFFFFFFF,
+    goldLine: false,
+    radius: 2,
+  );
+
+  /// Current classic2 look: black at 67% alpha, white text,
+  /// gold top line.
+  static const blackGold = CapsuleStyleDef(
+    id: 'blackGold',
+    label: 'Black + gold',
+    bgColor: 0xAA000000,
+    textColor: 0xFFFFFFFF,
+    goldLine: true,
+    radius: 8,
+  );
+
+  static const red = CapsuleStyleDef(
+    id: 'red',
+    label: 'Red',
+    bgColor: 0xFF880C03,
+    textColor: 0xFFFFFFFF,
+    goldLine: false,
+    radius: 2,
+  );
+
+  static const navy = CapsuleStyleDef(
+    id: 'navy',
+    label: 'Navy',
+    bgColor: 0xFF081E46,
+    textColor: 0xFFFFFFFF,
+    goldLine: false,
+    radius: 2,
+  );
+
+  static const yellow = CapsuleStyleDef(
+    id: 'yellow',
+    label: 'Yellow',
+    bgColor: 0xFFFFC800,
+    textColor: 0xFF000000,
+    goldLine: false,
+    radius: 2,
+  );
+
+  static const blue = CapsuleStyleDef(
+    id: 'blue',
+    label: 'Blue',
+    bgColor: 0xFF3D5AFE,
+    textColor: 0xFFFFFFFF,
+    goldLine: false,
+    radius: 2,
+  );
+
+  static const green = CapsuleStyleDef(
+    id: 'green',
+    label: 'Green',
+    bgColor: 0xFF3AEC70,
+    textColor: 0xFF000000,
+    goldLine: false,
+    radius: 2,
+  );
+
+  static const white = CapsuleStyleDef(
+    id: 'white',
+    label: 'White',
+    bgColor: 0xFFFFFFFF,
+    textColor: 0xFF000000,
+    goldLine: false,
+    radius: 2,
+  );
+
+  /// The imported-image style: the image itself is the
+  /// background (white text over it); [bgColor] is only the
+  /// fallback when the image file is missing/unreadable.
+  static const custom = CapsuleStyleDef(
+    id: 'custom',
+    label: 'Custom image',
+    bgColor: 0xFF000000,
+    textColor: 0xFFFFFFFF,
+    goldLine: false,
+    radius: 2,
+  );
+
+  /// The 8 built-in styles, in picker order.
+  static const builtIns = [
+    blackSolid,
+    blackGold,
+    red,
+    navy,
+    yellow,
+    blue,
+    green,
+    white,
+  ];
+
+  /// Resolves [id] to a built-in, or the variant-derived
+  /// design default when [id] is empty/unknown: final3 takes
+  /// [blackSolid], classic2 takes [blackGold] — the historic
+  /// looks, byte-identical.
+  static CapsuleStyleDef byId(String? id, {required bool isFinal3}) {
+    for (final s in builtIns) {
+      if (s.id == id) return s;
+    }
+    if (id == custom.id) return custom;
+    return isFinal3 ? blackSolid : blackGold;
+  }
+}
+
 /// Per-ribbon settings — EVERY ribbon has its own (user order 20 Nov 2026):
 /// text, colour, speed, direction, font size, show/hide toggle, and which
 /// news kind fills it. Tapping a ribbon in Template & Studio opens its
@@ -341,6 +500,9 @@ class ChannelPreset {
     this.logoGsAssetPath = AssetDownloadService.logoGsAssetPath,
     this.logoGsFrameAssetPath =
         AssetDownloadService.logoGsFrameAssetPath,
+    this.capsuleStyleId = '',
+    this.capsuleImagePath,
+    this.capsuleImageSourcePath,
   })  : logoCubeFacePaths = logoCubeFacePaths ?? {},
         topRibbon = topRibbon ?? RibbonConfig(),
         urduRibbon = urduRibbon ??
@@ -679,6 +841,40 @@ class ChannelPreset {
   String logoGsAssetPath;
   String logoGsFrameAssetPath;
 
+  /// §9 capsule style: a [CapsuleStyleDef.id], or `''` = the
+  /// design default (variant-derived — see
+  /// [resolvedCapsuleStyle]). `'custom'` = the imported image
+  /// in [capsuleImagePath] is the background. Serialised; old
+  /// preset JSON without the key loads with `''` (historic look).
+  String capsuleStyleId;
+
+  /// The imported custom capsule image (a flat PNG that can
+  /// look 3D), copied into the app docs `news_capsules/` dir
+  /// at import. Null = a built-in style renders. A missing /
+  /// unreadable file falls back to the built-in style
+  /// (fail-soft, like the logo fallbacks) — never a throw.
+  String? capsuleImagePath;
+
+  /// The ORIGINAL picked capsule image (never modified) — the
+  /// source for re-keying, mirroring [logoImageSourcePath].
+  /// Null = no import.
+  String? capsuleImageSourcePath;
+
+  /// The capsule's render style: the imported image when
+  /// [capsuleImagePath] is set, else the built-in style for
+  /// [capsuleStyleId] (variant-derived default when empty /
+  /// unknown). Preview AND export resolve through this one
+  /// getter, so they can never disagree.
+  CapsuleStyleDef get resolvedCapsuleStyle {
+    if (capsuleImagePath != null && capsuleImagePath!.isNotEmpty) {
+      return CapsuleStyleDef.custom;
+    }
+    return CapsuleStyleDef.byId(
+      capsuleStyleId,
+      isFinal3: finalIs3Ribbon,
+    );
+  }
+
   /// Watermark corner ids + labels (mirror [pipPositionIds]).
   static const List<String> watermarkPositionIds = [
     'topLeft',
@@ -866,6 +1062,9 @@ class ChannelPreset {
         'introAssetPath': introAssetPath,
         'logoGsAssetPath': logoGsAssetPath,
         'logoGsFrameAssetPath': logoGsFrameAssetPath,
+        'capsuleStyleId': capsuleStyleId,
+        'capsuleImagePath': capsuleImagePath,
+        'capsuleImageSourcePath': capsuleImageSourcePath,
       };
 
   static ChannelPreset fromJson(Map<String, dynamic> json) {
@@ -983,6 +1182,12 @@ class ChannelPreset {
       logoGsFrameAssetPath:
           (json['logoGsFrameAssetPath'] as String?) ??
               AssetDownloadService.logoGsFrameAssetPath,
+      // §9: absent on old saves → '' = the design default
+      // (variant-derived historic look).
+      capsuleStyleId: (json['capsuleStyleId'] as String?) ?? '',
+      capsuleImagePath: json['capsuleImagePath'] as String?,
+      capsuleImageSourcePath:
+          json['capsuleImageSourcePath'] as String?,
     );
   }
 }
@@ -1161,6 +1366,9 @@ class ChannelPresetStore {
       introAssetPath: preset.introAssetPath,
       logoGsAssetPath: preset.logoGsAssetPath,
       logoGsFrameAssetPath: preset.logoGsFrameAssetPath,
+      capsuleStyleId: preset.capsuleStyleId,
+      capsuleImagePath: preset.capsuleImagePath,
+      capsuleImageSourcePath: preset.capsuleImageSourcePath,
     );
     final presets = await loadAll();
     presets.add(saved);

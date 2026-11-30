@@ -695,29 +695,43 @@ void main() {
       await frames(tester);
     }
 
-    Future<void> openPartsTab(WidgetTester tester, String tab) async {
-      final target = find.byKey(Key('logoPartsTab-$tab'));
-      await tester.ensureVisible(target);
+    /// Point #42 (v1.28.0): while a tool is open, the bottom
+    /// slot carries the tool's section items instead of the
+    /// main tool line — tap the section that owns the controls
+    /// under test (the panel then shows ONLY that section).
+    /// (Same loop-based helper as logo_parts_build2_test —
+    /// dragUntilVisible is fragile against the sub-bar's
+    /// rebuild-after-tap.)
+    Future<void> openSection(WidgetTester tester, String id) async {
+      final target = find.byKey(Key('makerSubBarItem-$id'));
+      final rail = find.descendant(
+        of: find.byKey(const Key('makerSubBar')),
+        matching: find.byType(ListView),
+      );
+      // Reset the rail to the start first, then hunt left —
+      // otherwise a section left of the current view is never
+      // revealed (same pattern as panel_overflow_test).
+      for (var i = 0; i < 12; i++) {
+        await tester.drag(rail, const Offset(240, 0));
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      for (var i = 0; i < 12; i++) {
+        if (target.evaluate().isNotEmpty) {
+          final rect = tester.getRect(target);
+          if (rect.left >= 48 && rect.right <= 345) break;
+        }
+        await tester.drag(rail, const Offset(-240, 0));
+        await tester.pump(const Duration(milliseconds: 60));
+      }
       await tester.tap(target);
       await frames(tester);
     }
 
-    /// Point #42 (v1.28.0): while a tool is open, the bottom
-    /// slot carries the tool's section items instead of the
-    /// main tool line — the parts dock lives in the Logo
-    /// panel's Parts section.
-    Future<void> openSection(WidgetTester tester, String id) async {
-      final target = find.byKey(Key('makerSubBarItem-$id'));
-      await tester.dragUntilVisible(
-        target,
-        find.descendant(
-          of: find.byKey(const Key('makerSubBar')),
-          matching: find.byType(ListView),
-        ),
-        const Offset(-60, 0),
-      );
-      await tester.tap(target);
-      await frames(tester);
+    /// §10 Item A (P4): each dock tab is its own sub-bar
+    /// section now — open the section directly (the dock row
+    /// only exists in the Parts section).
+    Future<void> openPartsTab(WidgetTester tester, String tab) async {
+      await openSection(tester, 'part-$tab');
     }
 
     setUp(() async {
@@ -784,7 +798,9 @@ void main() {
       // --- (5) Logo tab: the Keying mazbooti slider writes
       // the scene. Default tab after opening is Hisay — go
       // to Logo first.
-      await openPartsTab(tester, 'logo');
+      // §10 Item A (P4): the slider lives in the Logo-Key
+      // section now.
+      await openSection(tester, 'part-logo-key');
       final slider = find.byKey(const Key('logoKeyingStrength'));
       await tester.ensureVisible(slider);
       await frames(tester);
@@ -807,7 +823,9 @@ void main() {
 
       // --- (1) Glow tab: the sweep switch writes the scene
       // and reveals the speed slider.
-      await openPartsTab(tester, 'glow');
+      // §10 Item A (P4): the sweep switch lives in the
+      // Glow-Sweep section now.
+      await openSection(tester, 'part-glow-sweep');
       final sweepSwitch = find.byKey(const Key('logoSweepOn'));
       await tester.ensureVisible(sweepSwitch);
       await frames(tester);
@@ -819,7 +837,9 @@ void main() {
       expect(find.byKey(const Key('logoSweepSpeed')), findsOneWidget);
 
       // --- (3) Save tab: the export-size chip writes the scene.
-      await openPartsTab(tester, 'save');
+      // §10 Item A (P4): the size chips live in the
+      // Save-Size section now.
+      await openSection(tester, 'part-save-size');
       final sizeChip = find.byKey(const Key('logoExportSize-1024'));
       await tester.ensureVisible(sizeChip);
       await frames(tester);
@@ -837,7 +857,18 @@ void main() {
       await frames(tester);
       await tester.tap(copyBtn);
       await frames(tester);
-      await openPartsTab(tester, 'hisay');
+      // The copy shows a SnackBar over the sub-bar — pump
+      // until it is really gone before navigating via the
+      // sub-bar (§10 Item A: the dock tab is a sub-bar section
+      // now, not a dock chip above the SnackBar).
+      for (var i = 0; i < 20; i++) {
+        if (find.byType(SnackBar).evaluate().isEmpty) break;
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+      await frames(tester);
+      // §10 Item A (P4): the part list lives in the
+      // Hisay-Help section now.
+      await openSection(tester, 'part-hisay-help');
       final selectB = find.byKey(const Key('logoPartSelect-1'));
       await tester.ensureVisible(selectB);
       await frames(tester);

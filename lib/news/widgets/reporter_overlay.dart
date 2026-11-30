@@ -1,11 +1,12 @@
 /// Reporter (numainda) block (v1.5.1, fix #50) — the reporter's
-/// photo with a name plate under it, placed on the side OPPOSITE
-/// the logo in the Final template. Three surfaces share this
-/// composition:
+/// photo with a name RIBBON under it (Bug 8: the ribbon sits
+/// fully below the photo, flush with its left edge and exactly
+/// its width — the old pill straddled the photo's bottom edge),
+/// placed on the side OPPOSITE the logo in the Final template.
 ///
 ///  * [ReporterOverlay] — the widget the Final previews draw
-///    (photo cover-fitted into its rounded rect, plate straddling
-///    the photo's bottom edge).
+///    (photo cover-fitted into its rounded rect, ribbon fully
+///    below the photo).
 ///  * [renderReporterOverlayPng] — the dart:ui twin the reel
 ///    export composites over the finished template pass (a
 ///    full-frame transparent PNG drawn at the SAME
@@ -69,39 +70,42 @@ class ReporterOverlay extends StatelessWidget {
     final dpr = MediaQuery.devicePixelRatioOf(context);
     return Stack(
       children: [
-        Positioned.fromRect(
-          rect: photoRect,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Container(
-              decoration: BoxDecoration(
-                border: Border.all(
-                  color: const Color(kReporterGold),
-                  width: 1.5,
+        // Bug 8: a name WITHOUT a photo still renders its ribbon —
+        // no photo box is drawn when there is no photo.
+        if (photoPath.isNotEmpty)
+          Positioned.fromRect(
+            rect: photoRect,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: const Color(kReporterGold),
+                    width: 1.5,
+                  ),
+                  borderRadius: BorderRadius.circular(8),
                 ),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(7),
-                child: Image.file(
-                  File(photoPath),
-                  fit: BoxFit.cover,
-                  cacheWidth: (photoRect.width * dpr).ceil(),
-                  cacheHeight: (photoRect.height * dpr).ceil(),
-                  errorBuilder: (_, _, _) =>
-                      const ColoredBox(color: Color(0xFF20202C)),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(7),
+                  child: Image.file(
+                    File(photoPath),
+                    fit: BoxFit.cover,
+                    cacheWidth: (photoRect.width * dpr).ceil(),
+                    cacheHeight: (photoRect.height * dpr).ceil(),
+                    errorBuilder: (_, _, _) =>
+                        const ColoredBox(color: Color(0xFF20202C)),
+                  ),
                 ),
               ),
             ),
           ),
-        ),
         if (name.trim().isNotEmpty)
           Positioned.fromRect(
             rect: plateRect,
             child: Container(
               decoration: BoxDecoration(
                 color: const Color(0xF20A0A14),
-                borderRadius: BorderRadius.circular(6),
+                borderRadius: BorderRadius.circular(2),
                 border: Border.all(
                   color: const Color(kReporterGold),
                   width: 1,
@@ -144,73 +148,81 @@ Future<File?> renderReporterOverlayPng({
   String? fontFamily,
 }) async {
   try {
-    final bytes = await File(photoPath).readAsBytes();
-    // CRASH FIX (2026-11-29): decode only what the frame can
-    // show — the reporter rect is a small fraction of the frame,
-    // so the codec target is 2x its larger side. The old code
-    // decoded the whole camera photo at full resolution (a 12 MP
-    // decode is ~48 MB) for an element a few hundred px wide.
+    // Bug 8: a name WITHOUT a photo still renders its ribbon —
+    // the photo is decoded only when there is one (an empty path
+    // used to throw here and return null, losing the ribbon).
+    ui.Image? photo;
     final photoRect = g.reporterPhotoRect;
-    final cap = (photoRect.width > photoRect.height
-            ? photoRect.width
-            : photoRect.height)
-        .ceil() *
-        2;
-    final codec = await ui.instantiateImageCodec(
-      bytes,
-      targetWidth: cap,
-      targetHeight: cap,
-    );
-    final frame = await codec.getNextFrame();
-    final photo = frame.image;
+    if (photoPath.isNotEmpty) {
+      final bytes = await File(photoPath).readAsBytes();
+      // CRASH FIX (2026-11-29): decode only what the frame can
+      // show — the reporter rect is a small fraction of the frame,
+      // so the codec target is 2x its larger side. The old code
+      // decoded the whole camera photo at full resolution (a 12 MP
+      // decode is ~48 MB) for an element a few hundred px wide.
+      final cap = (photoRect.width > photoRect.height
+              ? photoRect.width
+              : photoRect.height)
+          .ceil() *
+          2;
+      final codec = await ui.instantiateImageCodec(
+        bytes,
+        targetWidth: cap,
+        targetHeight: cap,
+      );
+      final frame = await codec.getNextFrame();
+      photo = frame.image;
+    }
 
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
     final plateRect = g.reporterPlateRect;
     final radius = ui.Radius.circular(8 * g.s);
 
-    // Photo: cover-fit (centre crop) into its rounded rect, gold
-    // border over the edge.
-    final srcAspect = photo.width / photo.height;
-    final dstAspect = photoRect.width / photoRect.height;
-    final ui.Rect srcRect;
-    if (srcAspect > dstAspect) {
-      final sw = photo.height * dstAspect;
-      srcRect = ui.Rect.fromLTWH(
-        (photo.width - sw) / 2,
-        0,
-        sw,
-        photo.height.toDouble(),
+    if (photo != null) {
+      // Photo: cover-fit (centre crop) into its rounded rect, gold
+      // border over the edge.
+      final srcAspect = photo.width / photo.height;
+      final dstAspect = photoRect.width / photoRect.height;
+      final ui.Rect srcRect;
+      if (srcAspect > dstAspect) {
+        final sw = photo.height * dstAspect;
+        srcRect = ui.Rect.fromLTWH(
+          (photo.width - sw) / 2,
+          0,
+          sw,
+          photo.height.toDouble(),
+        );
+      } else {
+        final sh = photo.width / dstAspect;
+        srcRect = ui.Rect.fromLTWH(
+          0,
+          (photo.height - sh) / 2,
+          photo.width.toDouble(),
+          sh,
+        );
+      }
+      canvas.save();
+      canvas.clipRRect(ui.RRect.fromRectAndRadius(photoRect, radius));
+      canvas.drawImageRect(photo, srcRect, photoRect, ui.Paint());
+      canvas.restore();
+      canvas.drawRRect(
+        ui.RRect.fromRectAndRadius(photoRect, radius),
+        ui.Paint()
+          ..style = ui.PaintingStyle.stroke
+          ..strokeWidth = 1.5 * g.s
+          ..color = const ui.Color(kReporterGold),
       );
-    } else {
-      final sh = photo.width / dstAspect;
-      srcRect = ui.Rect.fromLTWH(
-        0,
-        (photo.height - sh) / 2,
-        photo.width.toDouble(),
-        sh,
-      );
+      photo.dispose();
     }
-    canvas.save();
-    canvas.clipRRect(ui.RRect.fromRectAndRadius(photoRect, radius));
-    canvas.drawImageRect(photo, srcRect, photoRect, ui.Paint());
-    canvas.restore();
-    canvas.drawRRect(
-      ui.RRect.fromRectAndRadius(photoRect, radius),
-      ui.Paint()
-        ..style = ui.PaintingStyle.stroke
-        ..strokeWidth = 1.5 * g.s
-        ..color = const ui.Color(kReporterGold),
-    );
-    photo.dispose();
 
-    // Name plate: dark pill with a gold edge, the name centred
+    // Name ribbon: dark band with a gold edge, the name centred
     // and shrunk until it fits (never truncated).
     final label = name.trim();
     if (label.isNotEmpty) {
       final plateRRect = ui.RRect.fromRectAndRadius(
         plateRect,
-        ui.Radius.circular(6 * g.s),
+        ui.Radius.circular(2 * g.s),
       );
       canvas.drawRRect(
         plateRRect,

@@ -1230,7 +1230,7 @@ const Map<String, ToolGuideEntry> _nsGuides = {
   'ns.reporter': ToolGuideEntry(
     title: 'Reporter',
     what:
-        'Places the reporter\'s name strap and photo; '
+        'Places the reporter\'s name ribbon and photo; '
         'Recording by reading the script from the Teleprompter also happens from here.',
     steps: [
       'Write the reporter\'s name and attach a photo.',

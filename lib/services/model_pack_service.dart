@@ -177,6 +177,44 @@ class ModelPackService {
     ModelPack('fns_rain', <ModelPackFile>[
       ModelPackFile('rain-princess-9.onnx', expectedBytes: 6728029),
     ]),
+    // DeepFilterNet 3 (MIT/Apache-2.0) — Voice Enhance denoise
+    // (AudioEnhanceService / Dfn3Service). STREAMING graphs: the
+    // stock DeepFilterNet3 graphs with ONE surgery each — every
+    // GRU's initial_h exposed as a graph input and its Y_h as a
+    // graph output (see ~/workspace/dfn3-poc/make_stream_graphs.py)
+    // — so the app can run them chunk-by-chunk with the GRU state
+    // carried, at constant memory for any file length. Verified
+    // against the official `deep-filter` v0.5.6 binary on the
+    // user's voice note: streaming (600-frame chunks) matches the
+    // binary at 30.11 dB, same as the full-file batch (30.16 dB);
+    // plain chunking WITHOUT state only reaches 13.1 dB. The batch
+    // graphs are still mirrored on the website for reference; the
+    // pack ships only the streaming graphs + config.ini.
+    // SHA-256 pinned (measured from the generated files): a
+    // right-size-but-corrupt ONNX file aborts the app in
+    // OrtSession.fromFile (the BiRefNet lesson), so these are
+    // content-verified like BiRefNet.
+    ModelPack('dfn3', <ModelPackFile>[
+      ModelPackFile(
+        'enc_stream.onnx',
+        expectedBytes: 1954108,
+        expectedSha256:
+            'a53608d7e82ea5ba712032d55f464b0c4a49ac9da3f61bd9880098bc2b7d232e',
+      ),
+      ModelPackFile(
+        'erb_dec_stream.onnx',
+        expectedBytes: 3292553,
+        expectedSha256:
+            '63ea5b6f5cb2dbe8c96d471cc00acbe029a49c8aae2204afd56ecff6dc27ab57',
+      ),
+      ModelPackFile(
+        'df_dec_stream.onnx',
+        expectedBytes: 3340971,
+        expectedSha256:
+            '5006ac56d10a40a7dcbda6b59e8267334d3855bb148d43d5853022dfd4965c9c',
+      ),
+      ModelPackFile('config.ini', expectedBytes: 2067),
+    ]),
     // RNNoise .rnnn model(s) for ffmpeg's arnndn filter — reduce
     // noise (AudioEnhanceService). cb.rnnn is the general-purpose
     // speech model from the official xiph model set.

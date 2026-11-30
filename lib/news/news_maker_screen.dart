@@ -74,6 +74,7 @@ import '../services/library_service.dart';
 import '../services/logo_key_service.dart';
 import '../services/logo_loop_service.dart';
 import '../services/logo_parts_service.dart';
+import '../services/news_export_manager.dart';
 import '../services/offline_tts_service.dart';
 import '../services/permanent_logo_service.dart';
 import '../services/pricing_service.dart';
@@ -97,10 +98,10 @@ import 'news_analysis.dart';
 import 'element_override.dart';
 import 'news_project.dart';
 import 'teleprompter_screen.dart';
-import 'seo_screen.dart';
 import 'store_screen.dart';
 import 'widgets/breaking_preview.dart';
 import 'widgets/clip_picker.dart';
+import 'widgets/export_panel.dart';
 import 'widgets/font_picker.dart';
 import 'widgets/nigraan_final_preview.dart';
 import 'widgets/reel_export_card.dart';
@@ -131,7 +132,11 @@ List<double> nsStripFrameTimes(double durationSec, {int maxFrames = 6}) {
 /// the file's end becomes the full range again (endSec null),
 /// exactly like the Media panel's End slider.
 ClipTrim nsDragTrimmed(
-    ClipTrim trim, double fileDur, bool leftEdge, double dSec) {
+  ClipTrim trim,
+  double fileDur,
+  bool leftEdge,
+  double dSec,
+) {
   if (leftEdge) {
     final end = trim.endSec ?? fileDur;
     var newStart = trim.startSec + dSec;
@@ -146,6 +151,18 @@ ClipTrim nsDragTrimmed(
   return newEnd >= fileDur
       ? trim.copyWith(clearEnd: true)
       : trim.copyWith(endSec: newEnd);
+}
+
+/// §11 Item B — the fitted preview size for a region of
+/// [availW] × [availH] and aspect [ar]: the existing
+/// `_buildBody` fit math, extracted pure so the unit test can
+/// call it directly. Width-bound → `h = availW / ar`, else
+/// `h = availH` (the full region height). Returns the
+/// (width, height) the preview box takes inside the region.
+Size fittedPreviewSize(double availW, double availH, double ar) {
+  var h = availH;
+  if (h * ar > availW) h = availW / ar;
+  return Size(h * ar, h);
 }
 
 class NewsMakerScreen extends StatefulWidget {
@@ -169,6 +186,13 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
 
   final _tehreerController = TextEditingController();
   final _tickerController = TextEditingController();
+
+  /// §10 Item A: the Export form's session controller — the form
+  /// is split across drill-down sections, and this is what keeps
+  /// the settings + live progress when a section unmounts (the
+  /// export itself stays owned by NewsExportManager). Created
+  /// lazily by [_exportPanel], disposed with the screen.
+  ExportPanelController? _exportController;
 
   /// v1.5.2 (fix #65): the English ticker's controller — the
   /// Ticker panel's second text box.
@@ -235,6 +259,16 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// it lives on this State, never on the project/preset, so it
   /// cannot reach the export by construction.
   bool _nsShowGuides = false;
+
+  /// §11 Item C — "Fit video to screen": when true the media
+  /// layer renders the whole clip ([BoxFit.contain]); when
+  /// false it fills the frame ([BoxFit.cover], today's
+  /// behaviour). Preview-only state like [_nsShowGuides] — it
+  /// lives on this State, never on the project, so it cannot
+  /// reach the export by construction. The media OVERRIDE reset
+  /// (see [_fitVideoToScreen]) DOES reach the export, and is
+  /// undoable via the snapshot the handler pushes.
+  bool _mediaFitContain = false;
 
   /// v1.5.1 (#52): Library listings (cache-first; refreshed by
   /// _initFontsAndLibrary on entry).
@@ -354,6 +388,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   VideoPlayerController? _transportController;
   Duration _transportPosition = Duration.zero;
   bool _transportPlaying = false;
+
+  /// Bug 1 companion: timeline preview mute toggle. The preview
+  /// player now starts with sound (volume 1.0); this flips it.
+  bool _previewMuted = false;
   String _timelineTab = 'clips';
 
   /// Tools-fix wave (P1-3): the clip the Clips lane / Media
@@ -500,8 +538,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// keeps showing clip 1 — an honest limit (the guide says so).
   Future<void> _scrubTo(NewsProject project, double globalSec) async {
     final total = _nsLayoutTotal;
-    final target =
-        total > 0 ? globalSec.clamp(0.0, total) : (globalSec < 0 ? 0.0 : globalSec);
+    final target = total > 0
+        ? globalSec.clamp(0.0, total)
+        : (globalSec < 0 ? 0.0 : globalSec);
     setState(() => _scrubSec = target);
     final controller = _transportController;
     if (controller == null || !controller.value.isInitialized) return;
@@ -511,8 +550,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         final eff0 = _entryDurationSec(project, 0);
         if (eff0 != null && target < eff0) {
           final trim = project.trimAt(0);
-          await controller.seekTo(Duration(
-              milliseconds: ((trim.startSec + target) * 1000).round()));
+          await controller.seekTo(
+            Duration(milliseconds: ((trim.startSec + target) * 1000).round()),
+          );
         }
       }
     } catch (_) {
@@ -563,6 +603,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       await controller.seekTo(Duration.zero);
     } catch (_) {}
   }
+
   String _logoVideoStatus = '';
 
   String _saveStatus = '';
@@ -684,7 +725,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               (p) => p.id == selectedId,
               orElse: () => presets.first,
             );
-      final project = await NewsProjectStore.loadLatest() ??
+      final project =
+          await NewsProjectStore.loadLatest() ??
           NewsProject.create(presetId: preset.id);
       if (!mounted) return;
       _restorePartsState(preset);
@@ -756,8 +798,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     // cached branch; the status line + Download button in the
     // Template panel read [_fontStatus] / [_fontUrlAvailable]).
     try {
-      final cached = await const AssetDownloadService()
-          .cachedFile(AssetDownloadService.kasheedaFileName);
+      final cached = await const AssetDownloadService().cachedFile(
+        AssetDownloadService.kasheedaFileName,
+      );
       if (cached != null) {
         await AssetDownloadService.loadKasheedaFontFromFile(cached);
         if (!mounted) return;
@@ -772,7 +815,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       if (url.isEmpty) {
         setState(() {
           _fontUrlAvailable = false;
-          _fontStatus = 'Urdu font (Kasheeda): not available right now '
+          _fontStatus =
+              'Urdu font (Kasheeda): not available right now '
               '— a fallback font is being used';
         });
         return;
@@ -791,7 +835,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       } catch (_) {
         if (!mounted) return;
         setState(() {
-          _fontStatus = 'Urdu font (Kasheeda): download fail — '
+          _fontStatus =
+              'Urdu font (Kasheeda): download fail — '
               'the fallback font is in use';
         });
       }
@@ -812,8 +857,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     } catch (_) {
       // Fail-soft: keep whatever config is already resolved.
     }
-    final remoteUrl =
-        RemoteConfigService.instance.config.kasheedaFontUrl.trim();
+    final remoteUrl = RemoteConfigService.instance.config.kasheedaFontUrl
+        .trim();
     if (remoteUrl.isNotEmpty) return remoteUrl;
     return AppConfig.kasheedaFontUrl.trim();
   }
@@ -826,7 +871,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     if (url.isEmpty) {
       setState(() {
         _fontUrlAvailable = false;
-        _fontStatus = 'Urdu font (Kasheeda): not available right now '
+        _fontStatus =
+            'Urdu font (Kasheeda): not available right now '
             '— a fallback font is being used';
       });
       return;
@@ -868,6 +914,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     _presetTopTextController.dispose();
     _presetUrduTextController.dispose();
     _presetEnglishTextController.dispose();
+    _exportController?.dispose();
     super.dispose();
   }
 
@@ -941,11 +988,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       }
       final bytes = await File(path).readAsBytes();
       final dur = audioDurationSeconds(bytes, 'wav');
-      await _setProjectVoiceover(
-        path,
-        dur > 0 ? dur : null,
-        'Your recording',
-      );
+      await _setProjectVoiceover(path, dur > 0 ? dur : null, 'Your recording');
       return;
     }
     if (!await _recorder.hasPermission()) {
@@ -1048,14 +1091,13 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           if (!mounted) return;
           final String failLine =
               spendResult.error == PricingService.errorProRequired
-                  ? 'Voiceover is for Pro users only.'
-                  : spendResult.error ==
-                          PricingService.errorAdNotCompleted
-                      ? 'The ad did not complete — the voiceover was not created.'
-                      : 'For the voiceover, '
-                          '${PricingService.coinsOr(PricingService.keyNsVoiceover, CoinCosts.voiceover)} '
-                          'coins are needed — balance is low. '
-                          'Watch Ads se coins kamayein.';
+              ? 'Voiceover is for Pro users only.'
+              : spendResult.error == PricingService.errorAdNotCompleted
+              ? 'The ad did not complete — the voiceover was not created.'
+              : 'For the voiceover, '
+                    '${PricingService.coinsOr(PricingService.keyNsVoiceover, CoinCosts.voiceover)} '
+                    'coins are needed — balance is low. '
+                    'Watch Ads se coins kamayein.';
           setState(() {
             _voiceBusy = false;
             _voiceStatus = failLine;
@@ -1110,9 +1152,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
 
   void _showMessage(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   /// Syncs the controllers into the working project and persists it
@@ -1208,8 +1249,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           Positioned.fill(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTapUp: (d) =>
-                  _elementTap(project, rects, d.localPosition),
+              onTapUp: (d) => _elementTap(project, rects, d.localPosition),
               // v1.17.0 (G4, Points #35/#36): ONE scale recognizer
               // covers both jobs the old pan handlers did — a
               // one-finger drag moves (or corner-resizes) the hit
@@ -1303,11 +1343,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     return null;
   }
 
-  void _elementTap(
-    NewsProject project,
-    Map<String, Rect> rects,
-    Offset pos,
-  ) {
+  void _elementTap(NewsProject project, Map<String, Rect> rects, Offset pos) {
     final hit = _hitElement(rects, pos);
     if (hit != null) {
       setState(() {
@@ -1381,7 +1417,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     _panInitOverride = _elementOv(project, sel);
     _scaleBase = _panInitOverride?.scale;
     final r = rects[sel];
-    _panResizing = r != null &&
+    _panResizing =
+        r != null &&
         (r.bottomRight - pos).distance < 30 &&
         !_panInitOverride!.hidden;
   }
@@ -1402,10 +1439,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     if (scale != 1.0) {
       final base = _scaleBase ?? init.scale;
       final next = (base * scale).clamp(0.4, 2.5).toDouble();
-      _setElementOverride(
-        _selectedElement,
-        init.copyWith(scale: next),
-      );
+      _setElementOverride(_selectedElement, init.copyWith(scale: next));
       return;
     }
     _elementPanUpdate(project, pw, ph, pos);
@@ -1431,8 +1465,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     final dxPx = pos.dx - start.dx;
     final dyPx = pos.dy - start.dy;
     if (_panResizing) {
-      final scale = (init.scale * (1 + (dxPx + dyPx) / 260))
-          .clamp(0.4, 2.5);
+      final scale = (init.scale * (1 + (dxPx + dyPx) / 260)).clamp(0.4, 2.5);
       _setElementOverride(
         _selectedElement,
         init.copyWith(scale: scale.toDouble()),
@@ -1452,40 +1485,212 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// selected element's move/size sliders (the panel half of the
   /// corner-handle resize), hide/show (= remove), reset, and
   /// (v1.5.1) the preset watermark toggle.
-  Widget _elementsPanel(NewsProject project) {
+  /// v1.5.0 (#33): the Elements panel — element chips, the
+  /// selected element's move/size sliders (the panel half of the
+  /// corner-handle resize), hide/show (= remove), reset, and
+  /// (v1.5.1) the preset watermark toggle.
+  /// §10 Item A (P4): split into sections so no section scrolls
+  /// — Select (chips + Reset all) / Position (the three sliders,
+  /// the "position / size" title dropped — the sliders carry
+  /// their own labels) / Actions (hide + reset + watermark) /
+  /// Capsule (the §9 style controls, only when the capsule
+  /// element is selected).
+  List<Widget> _elementsPanel(NewsProject project) {
     final sel = _selectedElement;
     final ov = _elementOv(project, sel);
+    return [
+      const _NsSection('select', 'Select', Icons.select_all),
+      // v1.5.1: the panel shell carries the 'Elements' title
+      // now; this row keeps only the Reset-all action.
+      if (project.elementOverrides.isNotEmpty)
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+            onPressed: () {
+              setState(() => project.elementOverrides.clear());
+              _scheduleSave();
+            },
+            child: const Text('Reset all'),
+          ),
+        ),
+      // v1.5.2 (fix #60): ONE horizontal rail of element chips.
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (final id in NewsElement.all) ...[
+              ChoiceChip(
+                key: Key('elementChip-$id'),
+                label: Text(
+                  overrideFor(project.elementOverrides, id).hidden
+                      ? '${NewsElement.labels[id]} (hidden)'
+                      : NewsElement.labels[id]!,
+                ),
+                selected: sel == id,
+                onSelected: (_) => setState(() => _selectedElement = id),
+              ),
+              const SizedBox(width: 8),
+            ],
+          ],
+        ),
+      ),
+      const _NsSection('position', 'Position', Icons.open_with),
+      _elementSlider(
+        label: 'Left / Right',
+        value: ov.dx,
+        min: -0.3,
+        max: 0.3,
+        onChanged: (v) => _setElementOverride(sel, ov.copyWith(dx: v)),
+      ),
+      _elementSlider(
+        label: 'Up / Down',
+        value: ov.dy,
+        min: -0.3,
+        max: 0.3,
+        onChanged: (v) => _setElementOverride(sel, ov.copyWith(dy: v)),
+      ),
+      _elementSlider(
+        label: 'Size',
+        value: ov.scale,
+        min: 0.5,
+        max: 2.0,
+        onChanged: (v) => _setElementOverride(sel, ov.copyWith(scale: v)),
+      ),
+      const _NsSection('actions', 'Actions', Icons.tune),
+      // v1.5.2 (#69 sweep): Expanded + FittedBox labels — the
+      // two buttons side by side overflowed narrow screens
+      // (caught by the panel overflow guard at 360px).
+      Row(
+        children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              key: const Key('elementHideButton'),
+              onPressed: () =>
+                  _setElementOverride(sel, ov.copyWith(hidden: !ov.hidden)),
+              icon: Icon(
+                ov.hidden ? Icons.visibility : Icons.visibility_off,
+                size: 18,
+              ),
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(ov.hidden ? 'Show (restore)' : 'Remove (hide)'),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: ov.isIdentity
+                  ? null
+                  : () => _setElementOverride(sel, ElementOverride.identity),
+              icon: const Icon(Icons.restart_alt, size: 18),
+              label: const FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('Reset element'),
+              ),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      // v1.5.1 (#45 dedupe): the old Add row is gone — Add
+      // Video lives in the quick row + Media panel, Add Text
+      // is the headline chip's Show action above. The
+      // watermark toggle stays: it is the ONLY Maker control
+      // for the preset watermark.
+      OutlinedButton.icon(
+        key: const Key('elementWatermarkButton'),
+        onPressed: () async {
+          final preset = _preset;
+          if (preset == null) return;
+          preset.watermarkEnabled = !preset.watermarkEnabled;
+          await persistPresetChange(preset);
+          if (preset.watermarkEnabled) {
+            _setElementOverride(
+              NewsElement.overlay,
+              _elementOv(project, NewsElement.overlay).copyWith(hidden: false),
+            );
+          }
+          if (!mounted) return;
+          setState(() {});
+        },
+        icon: const Icon(Icons.branding_watermark, size: 18),
+        label: Text(
+          (_preset?.watermarkEnabled ?? false)
+              ? 'Watermark ON (turn off)'
+              : 'Watermark OFF (apply)',
+        ),
+      ),
+      // §9: the capsule's own style controls — only when the
+      // capsule element is selected (tapping the capsule
+      // opens this panel). The style rides the preset, so
+      // preview and export render it identically.
+      if (sel == NewsElement.capsule) ...[
+        const _NsSection('capsule', 'Capsule', Icons.schedule),
+        _capsuleStyleSection(),
+      ],
+    ];
+  }
+
+  /// §9 capsule styles: the 8 built-ins as visual cards (the
+  /// shared `designCard` rail — designs are chosen by looking
+  /// at them, in a line, never from a text list) + the imported
+  /// custom image card + Import / Remove. Picking a built-in
+  /// clears any imported image; importing sets the `custom`
+  /// style. The capsule is a separate element with its own tap
+  /// target — this does NOT live in the Logo panel.
+  Widget _capsuleStyleSection() {
+    final preset = _preset;
+    if (preset == null) return const SizedBox.shrink();
+    final currentId = preset.resolvedCapsuleStyle.id;
+    final imagePath = preset.capsuleImagePath;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // v1.5.1: the panel shell carries the 'Elements' title
-        // now; this row keeps only the Reset-all action.
-        if (project.elementOverrides.isNotEmpty)
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              onPressed: () {
-                setState(() => project.elementOverrides.clear());
-                _scheduleSave();
-              },
-              child: const Text('Reset all'),
-            ),
-          ),
-        // v1.5.2 (fix #60): ONE horizontal rail of element chips.
+        // §10 Item A (P4): no Divider / title here — this is
+        // the Capsule section's body, the sub-bar labels it.
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
             children: [
-              for (final id in NewsElement.all) ...[
-                ChoiceChip(
-                  key: Key('elementChip-$id'),
-                  label: Text(
-                    overrideFor(project.elementOverrides, id).hidden
-                        ? '${NewsElement.labels[id]} (hidden)'
-                        : NewsElement.labels[id]!,
+              for (final style in CapsuleStyleDef.builtIns) ...[
+                designCard(
+                  preview: _capsuleStylePreview(style),
+                  label: style.label,
+                  selected: currentId == style.id,
+                  onTap: () => _updatePreset(() {
+                    preset.capsuleStyleId = style.id;
+                    preset.capsuleImagePath = null;
+                    preset.capsuleImageSourcePath = null;
+                  }),
+                  cardKey: Key('capsuleStyle-${style.id}'),
+                ),
+                const SizedBox(width: 8),
+              ],
+              if (imagePath != null) ...[
+                designCard(
+                  preview: ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: Image.file(
+                      File(imagePath),
+                      width: 76,
+                      height: 48,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => const SizedBox(
+                        width: 76,
+                        height: 48,
+                        child: Icon(
+                          Icons.broken_image_outlined,
+                          color: Colors.grey,
+                        ),
+                      ),
+                    ),
                   ),
-                  selected: sel == id,
-                  onSelected: (_) => setState(() => _selectedElement = id),
+                  label: 'Custom image',
+                  selected: currentId == 'custom',
+                  onTap: () =>
+                      _updatePreset(() => preset.capsuleStyleId = 'custom'),
+                  cardKey: const Key('capsuleStyle-custom'),
                 ),
                 const SizedBox(width: 8),
               ],
@@ -1493,103 +1698,66 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ),
         ),
         const SizedBox(height: 8),
-        Text(
-          '${NewsElement.labels[sel]} — position / size',
-          style: const TextStyle(fontWeight: FontWeight.bold),
-        ),
-        _elementSlider(
-          label: 'Left / Right',
-          value: ov.dx,
-          min: -0.3,
-          max: 0.3,
-          onChanged: (v) =>
-              _setElementOverride(sel, ov.copyWith(dx: v)),
-        ),
-        _elementSlider(
-          label: 'Up / Down',
-          value: ov.dy,
-          min: -0.3,
-          max: 0.3,
-          onChanged: (v) =>
-              _setElementOverride(sel, ov.copyWith(dy: v)),
-        ),
-        _elementSlider(
-          label: 'Size',
-          value: ov.scale,
-          min: 0.5,
-          max: 2.0,
-          onChanged: (v) =>
-              _setElementOverride(sel, ov.copyWith(scale: v)),
-        ),
-        // v1.5.2 (#69 sweep): Expanded + FittedBox labels — the
-        // two buttons side by side overflowed narrow screens
-        // (caught by the panel overflow guard at 360px).
         Row(
           children: [
             Expanded(
-              child: OutlinedButton.icon(
-                key: const Key('elementHideButton'),
-                onPressed: () => _setElementOverride(
-                  sel,
-                  ov.copyWith(hidden: !ov.hidden),
-                ),
-                icon: Icon(
-                  ov.hidden ? Icons.visibility : Icons.visibility_off,
-                  size: 18,
-                ),
-                label: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(ov.hidden ? 'Show (restore)' : 'Remove (hide)'),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: ov.isIdentity
-                    ? null
-                    : () =>
-                        _setElementOverride(sel, ElementOverride.identity),
-                icon: const Icon(Icons.restart_alt, size: 18),
+              child: FilledButton.icon(
+                key: const Key('capsuleImportButton'),
+                onPressed: _pickCapsuleImage,
+                icon: const Icon(Icons.upload_file_outlined, size: 18),
                 label: const FittedBox(
                   fit: BoxFit.scaleDown,
-                  child: Text('Reset element'),
+                  child: Text('Import capsule'),
+                ),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFFFFC800),
+                  foregroundColor: Colors.black,
                 ),
               ),
             ),
+            if (imagePath != null) ...[
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                key: const Key('capsuleRemoveButton'),
+                onPressed: _removeCapsuleImage,
+                icon: const Icon(Icons.delete_outline, size: 18),
+                label: const Text('Remove'),
+              ),
+            ],
           ],
         ),
-        const SizedBox(height: 8),
-        // v1.5.1 (#45 dedupe): the old Add row is gone — Add
-        // Video lives in the quick row + Media panel, Add Text
-        // is the headline chip's Show action above. The
-        // watermark toggle stays: it is the ONLY Maker control
-        // for the preset watermark.
-        OutlinedButton.icon(
-          key: const Key('elementWatermarkButton'),
-          onPressed: () async {
-            final preset = _preset;
-            if (preset == null) return;
-            preset.watermarkEnabled = !preset.watermarkEnabled;
-            await persistPresetChange(preset);
-            if (preset.watermarkEnabled) {
-              _setElementOverride(
-                NewsElement.overlay,
-                _elementOv(project, NewsElement.overlay)
-                    .copyWith(hidden: false),
-              );
-            }
-            if (!mounted) return;
-            setState(() {});
-          },
-          icon: const Icon(Icons.branding_watermark, size: 18),
-          label: Text(
-            (_preset?.watermarkEnabled ?? false)
-                ? 'Watermark ON (turn off)'
-                : 'Watermark OFF (apply)',
-          ),
+        const SizedBox(height: 4),
+        const Text(
+          'Plain background only — the time/date prints over it.',
+          style: TextStyle(color: Colors.grey, fontSize: 12),
         ),
       ],
+    );
+  }
+
+  /// One capsule style's mini preview: the style's own bar
+  /// (background + gold line when it has one) with a `12:00`
+  /// sample in the style's text colour.
+  Widget _capsuleStylePreview(CapsuleStyleDef style) {
+    return Container(
+      width: 76,
+      height: 48,
+      decoration: BoxDecoration(
+        color: Color(style.bgColor),
+        borderRadius: BorderRadius.circular(4),
+        border: style.goldLine
+            ? const Border(top: BorderSide(color: Color(0xFFF5C542), width: 2))
+            : null,
+      ),
+      alignment: Alignment.center,
+      child: Text(
+        '12:00',
+        style: TextStyle(
+          color: Color(style.textColor),
+          fontSize: 13,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
     );
   }
 
@@ -1728,14 +1896,13 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           if (!mounted) return;
           final String failLine =
               spendResult.error == PricingService.errorProRequired
-                  ? 'Voiceover is for Pro users only.'
-                  : spendResult.error ==
-                          PricingService.errorAdNotCompleted
-                      ? 'The ad did not complete — the voiceover was not created.'
-                      : 'For the voiceover, '
-                          '${PricingService.coinsOr(PricingService.keyNsVoiceover, CoinCosts.voiceover)} '
-                          'coins are needed — balance is low. '
-                          'Watch Ads se coins kamayein.';
+              ? 'Voiceover is for Pro users only.'
+              : spendResult.error == PricingService.errorAdNotCompleted
+              ? 'The ad did not complete — the voiceover was not created.'
+              : 'For the voiceover, '
+                    '${PricingService.coinsOr(PricingService.keyNsVoiceover, CoinCosts.voiceover)} '
+                    'coins are needed — balance is low. '
+                    'Watch Ads se coins kamayein.';
           setState(() {
             _voiceBusy = false;
             _voiceStatus = failLine;
@@ -1781,8 +1948,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         _voiceStatus = result.cached
             ? 'Cached voice — 0 new calls (same script).$syncNote'
             : result.usedDeviceFallback
-                ? 'Device voice used (proxy/cap issue) — 0 proxy calls.$syncNote'
-                : 'New voice — ${result.proxyRequests} request(s) used.$syncNote';
+            ? 'Device voice used (proxy/cap issue) — 0 proxy calls.$syncNote'
+            : 'New voice — ${result.proxyRequests} request(s) used.$syncNote';
       });
       _scheduleSave();
     } catch (e, s) {
@@ -1813,7 +1980,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       return;
     }
     if (GeminiVoiceService.detectLang(text) == 'ur') {
-      const msg = 'Offline device voice is English only — '
+      const msg =
+          'Offline device voice is English only — '
           'for an Urdu script, use the Gemini voice (online).';
       setState(() => _voiceStatus = msg);
       _showMessage(msg);
@@ -1845,14 +2013,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       final duration = audioDurationSeconds(bytes, 'wav');
       if (!mounted) return;
       setState(() => _voiceBusy = false);
-      await _setProjectVoiceover(
-        outPath,
-        duration,
-        'Device Voice (English)',
-      );
+      await _setProjectVoiceover(outPath, duration, 'Device Voice (English)');
     } on StateError catch (e) {
       if (!mounted) return;
-      const fix = ' Install an English voice in your phone settings, '
+      const fix =
+          ' Install an English voice in your phone settings, '
           'or go online for a Gemini voice.';
       final msg = '${e.message}$fix';
       setState(() {
@@ -2021,10 +2186,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       case RibbonPick.classicDesign:
         project.templateKind = 'nigraanFinal';
         project.breaking = false;
-        applyRibbonDesign(
-          preset,
-          final3: pick == RibbonPick.finalDesign,
-        );
+        applyRibbonDesign(preset, final3: pick == RibbonPick.finalDesign);
         await persistPresetChange(preset);
         if (!mounted) return;
         setState(() {});
@@ -2037,26 +2199,26 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       case RibbonPick.store:
         await Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) =>
-                const StoreScreen(initialCategory: 'Ribbons'),
+            builder: (_) => const StoreScreen(initialCategory: 'Ribbons'),
           ),
         );
     }
   }
 
-  Future<void> _openSeo() async {
-    final project = _project;
-    if (project == null) return;
-    await _saveNow();
-    if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => SeoScreen(project: project)),
+  /// Bug 5: while a News export runs, the panel must not close —
+  /// the export is owned by the manager, so closing only
+  /// unsubscribes the UI; but the in-panel close controls are
+  /// disabled so the user watches the progress/result to the end
+  /// instead of losing it (Cancel in the panel is the way out).
+  /// Returns true when the close was blocked.
+  bool _blockPanelCloseWhileExporting() {
+    if (!NewsExportManager.instance.isRunning) return false;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Export is running — wait for it to finish.'),
+      ),
     );
-    // SEO may have changed — reload the saved project.
-    final reloaded = await NewsProjectStore.load(project.id);
-    if (reloaded != null && mounted) {
-      setState(() => _project = reloaded);
-    }
+    return true;
   }
 
   /// Preview preset: a clone of the working preset whose bands
@@ -2070,8 +2232,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     final preset = ChannelPreset.fromJson(_preset!.toJson());
     final ticker = _tickerController.text.trim();
     if (preset.finalIs3Ribbon) {
-      preset.topRibbon.text =
-          extractHeadline(_tehreerController.text);
+      preset.topRibbon.text = extractHeadline(_tehreerController.text);
       // An empty ticker box leaves the preset's own Urdu text on
       // the red band (the channel's default ticker) — the same
       // rule effectivePresetFor applies at export, so preview ==
@@ -2095,8 +2256,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     // are fixed by the design, exactly as in the parity export).
     final directionOverride = _project?.tickerDirection;
     if (directionOverride != null) {
-      preset.topRibbon.direction =
-          RibbonDirection.fromId(directionOverride);
+      preset.topRibbon.direction = RibbonDirection.fromId(directionOverride);
     }
     // Build 13 (point #19): the project's ticker speed + loop
     // ride the clone as transient fields — the same rule
@@ -2124,11 +2284,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// variant) through the ONE shared derivation, so it can never
   /// claim a design the preview is not rendering.
   String _templateLabel(NewsProject project) => templateDisplayLabel(
-        templateKind: project.templateKind,
-        isFinal3: _preset?.finalIs3Ribbon ?? true,
-        breakingVariantLabel:
-            BreakingVariant.fromId(project.breakingVariant).label,
-      );
+    templateKind: project.templateKind,
+    isFinal3: _preset?.finalIs3Ribbon ?? true,
+    breakingVariantLabel: BreakingVariant.fromId(project.breakingVariant).label,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -2182,8 +2341,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           selectedColor: TjProTheme.motionBlue,
           checkmarkColor: Colors.white,
           labelStyle: TextStyle(color: Color(0xFFC4C9D0), fontSize: 12.5),
-          secondaryLabelStyle:
-              TextStyle(color: Colors.white, fontSize: 12.5),
+          secondaryLabelStyle: TextStyle(color: Colors.white, fontSize: 12.5),
           side: BorderSide(color: Color(0x1FFFFFFF)),
         ),
       ),
@@ -2259,8 +2417,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           final active = _activeTool == id;
           // v1.18.0 (Motion reskin): the active dock tool wears
           // the Motion cyan accent (was Home gold 0xFFF5C542).
-          final color =
-              active ? TjProTheme.motionCyan : Colors.white70;
+          final color = active ? TjProTheme.motionCyan : Colors.white70;
           return InkWell(
             key: Key('makerTool-$id'),
             onTap: () {
@@ -2289,9 +2446,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 borderRadius: BorderRadius.circular(10),
                 border: Border(
                   bottom: BorderSide(
-                    color: active
-                        ? TjProTheme.motionCyan
-                        : Colors.transparent,
+                    color: active ? TjProTheme.motionCyan : Colors.transparent,
                     width: 2,
                   ),
                 ),
@@ -2339,11 +2494,16 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// and ONLY the selected section's children render here — a
   /// panel is never one long everything-scroll again. A panel
   /// with no markers keeps a single section named by its title.
+  // §11 Item B: the panel host fills the height its parent
+  // (the lower zone) gives it — in portrait that is the fixed
+  // [_lowerZoneHeight]; in landscape the lower zone is an
+  // Expanded that absorbed the preview's freed space, so the
+  // panel grows with it instead of leaving a gap below.
+  // (Unbounded parent — a standalone panel — falls back to
+  // [_lowerZoneHeight], the old behaviour.)
   Widget _panelShell(String title, List<Widget> children) {
     final sections = _splitNsSections(title, children);
-    _nsBarSections = [
-      for (final s in sections) (s.$1, s.$2, s.$3),
-    ];
+    _nsBarSections = [for (final s in sections) (s.$1, s.$2, s.$3)];
     if (_nsBarTool != _activeTool) {
       _nsBarTool = _activeTool;
       _nsSectionSel = 0;
@@ -2356,73 +2516,90 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     // background: panels contain SwitchListTiles, and a ListTile
     // under a ColoredBox loses its background/ink (framework
     // assertion in debug, invisible tile states in release).
-    return Material(
-      key: Key('makerPanel-$_activeTool'),
-      color: TjProTheme.motionPanel,
-      child: Container(
-        height: _lowerZoneHeight,
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-        child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Text(
-                'INSPECTOR',
-                style: TextStyle(
-                  fontSize: 10,
-                  letterSpacing: 2,
-                  color: Color(0xFF8A919C),
-                  fontWeight: FontWeight.bold,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final h = constraints.maxHeight.isFinite
+            ? constraints.maxHeight
+            : _lowerZoneHeight;
+        return Material(
+          key: Key('makerPanel-$_activeTool'),
+          color: TjProTheme.motionPanel,
+          child: Container(
+            height: h,
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Text(
+                      'INSPECTOR',
+                      style: TextStyle(
+                        fontSize: 10,
+                        letterSpacing: 2,
+                        color: Color(0xFF8A919C),
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFFECEEF1),
+                        ),
+                      ),
+                    ),
+                    // Point #21: har tool ki Guide — isi panel ke
+                    // tool ki guide khulti hai (data: tool_guide.dart).
+                    if (_activeTool != null)
+                      ToolGuideButton(
+                        guideId: 'ns.$_activeTool',
+                        compact: true,
+                      ),
+                    InkWell(
+                      key: const Key('makerPanelDone'),
+                      onTap: () {
+                        if (_blockPanelCloseWhileExporting()) return;
+                        setState(() => _activeTool = null);
+                      },
+                      borderRadius: BorderRadius.circular(14),
+                      child: Container(
+                        width: 28,
+                        height: 28,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFFF5C542),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.check,
+                          size: 17,
+                          color: Colors.black,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  title,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xFFECEEF1),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: SingleChildScrollView(
+                    // §10 Item A: the no-scroll test finds this host
+                    // scroll view by key and asserts maxScrollExtent
+                    // == 0 for every section.
+                    key: const Key('makerPanelScrollView'),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: body,
+                    ),
                   ),
                 ),
-              ),
-              // Point #21: har tool ki Guide — isi panel ke
-              // tool ki guide khulti hai (data: tool_guide.dart).
-              if (_activeTool != null)
-                ToolGuideButton(guideId: 'ns.$_activeTool', compact: true),
-              InkWell(
-                key: const Key('makerPanelDone'),
-                onTap: () => setState(() => _activeTool = null),
-                borderRadius: BorderRadius.circular(14),
-                child: Container(
-                  width: 28,
-                  height: 28,
-                  decoration: const BoxDecoration(
-                    color: Color(0xFFF5C542),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.check,
-                    size: 17,
-                    color: Colors.black,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Expanded(
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: body,
-              ),
+              ],
             ),
           ),
-          ],
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -2499,7 +2676,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         children: [
           InkWell(
             key: const Key('makerSubBarClose'),
-            onTap: () => setState(() => _activeTool = null),
+            onTap: () {
+              if (_blockPanelCloseWhileExporting()) return;
+              setState(() => _activeTool = null);
+            },
             child: const SizedBox(
               width: 48,
               child: Column(
@@ -2533,11 +2713,19 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               itemBuilder: (ctx, i) {
                 final (id, label, icon) = items[i];
                 final active = i == sel;
-                final color =
-                    active ? TjProTheme.motionCyan : Colors.white70;
+                final color = active ? TjProTheme.motionCyan : Colors.white70;
                 return InkWell(
                   key: Key('makerSubBarItem-$id'),
-                  onTap: () => setState(() => _nsSectionSel = i),
+                  onTap: () => setState(() {
+                    _nsSectionSel = i;
+                    // §10 Item A (P4): picking a Logo Parts tab
+                    // section from the sub-bar also selects that
+                    // tab on the dock, so the two stay in sync.
+                    if (id.startsWith('part-')) {
+                      _partsTab = id.substring('part-'.length);
+                      if (_partsTab != 'hisay') _partsDrawMode = false;
+                    }
+                  }),
                   borderRadius: BorderRadius.circular(10),
                   child: Container(
                     width: 64,
@@ -2580,7 +2768,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ),
           InkWell(
             key: const Key('makerSubBarDone'),
-            onTap: () => setState(() => _activeTool = null),
+            onTap: () {
+              if (_blockPanelCloseWhileExporting()) return;
+              setState(() => _activeTool = null);
+            },
             child: SizedBox(
               width: 48,
               child: Column(
@@ -2663,7 +2854,6 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       ),
     );
   }
-
 
   // ==========================================================
   // Build 4 — News Studio workspace (approved mockup): project
@@ -2799,7 +2989,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         if (d != null && d > 0) {
           try {
             final td = Directory(
-                p.join((await getTemporaryDirectory()).path, 'maker_thumbs'));
+              p.join((await getTemporaryDirectory()).path, 'maker_thumbs'),
+            );
             if (!await td.exists()) await td.create(recursive: true);
             final times = nsStripFrameTimes(d);
             if (times.length > 1) {
@@ -2864,8 +3055,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         '"showwavespic=s=800x48:colors=${voice ? '0xFFC800' : '0x90CAF9'}" '
         '-frames:v 1 ${FfmpegService.q(out)}',
       );
-      _nsWaveCache[key] =
-          (result.ok && await File(out).exists()) ? out : '';
+      _nsWaveCache[key] = (result.ok && await File(out).exists()) ? out : '';
       if (mounted) setState(() {});
     } catch (_) {
       _nsWaveCache[key] = '';
@@ -2919,6 +3109,27 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     unawaited(_saveNow());
   }
 
+  /// §11 Item C — one-click "Fit video to screen". Pushes an
+  /// undo snapshot exactly like [_setMakerAspect] (so the
+  /// override reset is undoable), clears any stale pinch/drag
+  /// media override (`dx/dy/scale` back to identity), and
+  /// toggles [_mediaFitContain] (contain = whole clip visible,
+  /// cover = fills the frame). First tap = fit + reset; second
+  /// tap toggles back to Fill. It does NOT change
+  /// `project.aspect` — Format stays the source of truth.
+  /// Export caveat: resetting the media override also changes
+  /// the export framing (the export honours the same override
+  /// and already renders the clip full-frame) — that is the
+  /// intended "fix the video", undoable via the snapshot.
+  void _fitVideoToScreen() {
+    final project = _project;
+    if (project == null) return;
+    _undoStack.add(jsonEncode(project.toJson()));
+    _redoStack.clear();
+    _setElementOverride(NewsElement.media, ElementOverride.identity);
+    setState(() => _mediaFitContain = !_mediaFitContain);
+  }
+
   Widget _projectBar(
     ChannelPreset preset,
     NewsProject project,
@@ -2927,8 +3138,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     final title = project.title.trim().isNotEmpty
         ? project.title
         : project.tehreer.trim().isNotEmpty
-            ? project.tehreer
-            : preset.name;
+        ? project.tehreer
+        : preset.name;
     return Container(
       height: 56,
       padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -3001,22 +3212,16 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             const Color(0xFFAEB4BD),
             _redoStack.isEmpty ? null : _redoProject,
           ),
-          _barIcon(
-            Icons.check,
-            20,
-            const Color(0xFFAEB4BD),
-            () async {
-              await _saveNow();
-              _showMessage('Project saved.');
-            },
-          ),
+          _barIcon(Icons.check, 20, const Color(0xFFAEB4BD), () async {
+            await _saveNow();
+            _showMessage('Project saved.');
+          }),
           InkWell(
             onTap: () => setState(() => _activeTool = 'template'),
             borderRadius: BorderRadius.circular(7),
             child: Container(
               constraints: const BoxConstraints(maxWidth: 56),
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(7),
                 border: Border.all(color: const Color(0x1FFFFFFF)),
@@ -3088,10 +3293,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                   value: 'branding',
                   child: Text('Channel Branding'),
                 ),
-                PopupMenuItem(
-                  value: 'advertise',
-                  child: Text('Advertise'),
-                ),
+                PopupMenuItem(value: 'advertise', child: Text('Advertise')),
               ],
             ),
           ),
@@ -3139,9 +3341,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         unawaited(_openStudioDestination(const AiNewsMakerScreen()));
       case 'branding':
         unawaited(
-          _openStudioDestination(
-            ChannelBrandingScreen(initialPreset: _preset),
-          ),
+          _openStudioDestination(ChannelBrandingScreen(initialPreset: _preset)),
         );
       case 'advertise':
         unawaited(_openStudioDestination(const AdvertiseScreen()));
@@ -3157,9 +3357,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   Future<void> _openStudioDestination(Widget screen) async {
     unawaited(_saveNow());
     if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => screen),
-    );
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
     await _reloadPreset();
     final current = _project;
     if (current == null || !mounted) return;
@@ -3230,8 +3428,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                           p.title.trim().isNotEmpty
                               ? p.title
                               : p.tehreer.trim().isNotEmpty
-                                  ? p.tehreer
-                                  : 'Untitled project',
+                              ? p.tehreer
+                              : 'Untitled project',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -3401,10 +3599,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               key: const Key('makerHeaderLabel'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Color(0xFF8A919C),
-                fontSize: 12.5,
-              ),
+              style: const TextStyle(color: Color(0xFF8A919C), fontSize: 12.5),
             ),
             const Text(
               'Choose a tool from the tool line — the timeline\'s lanes also '
@@ -3443,9 +3638,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
           decoration: BoxDecoration(
-            color: selected
-                ? const Color(0x1AFFC800)
-                : const Color(0x0DFFFFFF),
+            color: selected ? const Color(0x1AFFC800) : const Color(0x0DFFFFFF),
             borderRadius: BorderRadius.circular(6),
             border: Border.all(
               color: selected
@@ -3483,8 +3676,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 label,
                 style: TextStyle(
                   fontSize: 11.5,
-                  fontWeight:
-                      selected ? FontWeight.w700 : FontWeight.normal,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.normal,
                   color: selected
                       ? const Color(0xFFFFC800)
                       : const Color(0xFFC4C9D0),
@@ -3511,10 +3703,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// duration run through its trim range (a split's halves count
   /// their own parts, not the whole file twice).
   double? _entryDurationSec(NewsProject project, int i) =>
-      project.clipEffectiveDurationAt(
-        i,
-        _clipDurations[project.clipPaths[i]],
-      );
+      project.clipEffectiveDurationAt(i, _clipDurations[project.clipPaths[i]]);
 
   Widget _timelineZone(NewsProject project) {
     final compact = MediaQuery.of(context).size.height < 700;
@@ -3523,10 +3712,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       final eff = _entryDurationSec(project, i);
       if (eff != null) clipsTotal += eff;
     }
-    final totalAll =
-        clipsTotal > 0 ? clipsTotal : (project.voiceoverDurationSec ?? 0);
-    final hasVoice = project.voiceoverPath != null &&
-        project.voiceoverPath!.isNotEmpty;
+    final totalAll = clipsTotal > 0
+        ? clipsTotal
+        : (project.voiceoverDurationSec ?? 0);
+    final hasVoice =
+        project.voiceoverPath != null && project.voiceoverPath!.isNotEmpty;
     // v1.16.0 G5 (B7): lane waveforms — cached renders; the
     // ensure calls are no-ops once rendered or in flight.
     if (hasVoice) {
@@ -3549,9 +3739,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     if (layoutTotal <= 0) layoutTotal = totalAll;
     _nsLayoutTotal = layoutTotal;
     final posSec = _effectivePosSec;
-    final shownPos =
-        layoutTotal > 0 && posSec > layoutTotal ? layoutTotal : posSec;
-    final hasTransport = _transportController != null &&
+    final shownPos = layoutTotal > 0 && posSec > layoutTotal
+        ? layoutTotal
+        : posSec;
+    final hasTransport =
+        _transportController != null &&
         (_transportController?.value.isInitialized ?? false);
     return Container(
       decoration: const BoxDecoration(
@@ -3594,8 +3786,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 style: IconButton.styleFrom(
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                constraints:
-                    const BoxConstraints(minWidth: 30, minHeight: 30),
+                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
                 icon: Icon(
                   _transportPlaying ? Icons.pause : Icons.play_arrow,
                   size: 20,
@@ -3605,6 +3796,33 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                     : const Color(0xFF5E646F),
                 onPressed: hasTransport ? _transportToggle : null,
               ),
+              // Bug 1: mute toggle for the timeline preview player
+              // (starts with sound; this flips it to 0 / back to 1.0).
+              IconButton(
+                key: const Key('tlMute'),
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                style: IconButton.styleFrom(
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                icon: Icon(
+                  _previewMuted ? Icons.volume_off : Icons.volume_up,
+                  size: 20,
+                ),
+                color: hasTransport
+                    ? const Color(0xFFC4C9D0)
+                    : const Color(0xFF5E646F),
+                tooltip: _previewMuted ? 'Unmute preview' : 'Mute preview',
+                onPressed: hasTransport
+                    ? () async {
+                        setState(() => _previewMuted = !_previewMuted);
+                        await _transportController?.setVolume(
+                          _previewMuted ? 0 : 1.0,
+                        );
+                      }
+                    : null,
+              ),
               IconButton(
                 key: const Key('tlStop'),
                 visualDensity: VisualDensity.compact,
@@ -3612,8 +3830,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 style: IconButton.styleFrom(
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                constraints:
-                    const BoxConstraints(minWidth: 30, minHeight: 30),
+                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
                 icon: const Icon(Icons.stop, size: 18),
                 color: hasTransport
                     ? const Color(0xFFC4C9D0)
@@ -3642,8 +3859,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 style: IconButton.styleFrom(
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                constraints:
-                    const BoxConstraints(minWidth: 26, minHeight: 26),
+                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
                 icon: const Icon(Icons.remove, size: 16),
                 color: const Color(0xFFC4C9D0),
                 tooltip: 'Zoom out timeline',
@@ -3656,8 +3872,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 style: IconButton.styleFrom(
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                constraints:
-                    const BoxConstraints(minWidth: 26, minHeight: 26),
+                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
                 icon: const Icon(Icons.fit_screen, size: 15),
                 color: const Color(0xFFC4C9D0),
                 tooltip: 'Show all (fit)',
@@ -3670,8 +3885,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 style: IconButton.styleFrom(
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                constraints:
-                    const BoxConstraints(minWidth: 26, minHeight: 26),
+                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
                 icon: const Icon(Icons.add, size: 16),
                 color: const Color(0xFFC4C9D0),
                 tooltip: 'Zoom in timeline',
@@ -3688,8 +3902,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 style: IconButton.styleFrom(
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                constraints:
-                    const BoxConstraints(minWidth: 26, minHeight: 26),
+                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
                 icon: const Icon(Icons.bookmark_add_outlined, size: 16),
                 color: const Color(0xFFFFC800),
                 tooltip: 'Add / remove marker',
@@ -3698,9 +3911,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                         setState(() {
                           project.timelineMarkers =
                               NewsProject.toggledTimelineMarkers(
-                            project.timelineMarkers,
-                            shownPos.clamp(0.0, layoutTotal).toDouble(),
-                          );
+                                project.timelineMarkers,
+                                shownPos.clamp(0.0, layoutTotal).toDouble(),
+                              );
                         });
                         _scheduleSave();
                       }
@@ -3723,7 +3936,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 _tlChip('Voice', Icons.mic_none_outlined, 'voice', 'voice'),
                 _tlChip('Ticker', Icons.short_text, 'ticker', 'ticker'),
                 _tlChip(
-                    'Ribbons', Icons.view_agenda_outlined, 'ribbons', 'ribbons'),
+                  'Ribbons',
+                  Icons.view_agenda_outlined,
+                  'ribbons',
+                  'ribbons',
+                ),
               ],
             ),
           ),
@@ -3738,8 +3955,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               // zone looks exactly as it always has.
               final viewportW = constraints.maxWidth - 52;
               _nsViewportW = viewportW;
-              final fitPps =
-                  layoutTotal > 0 ? viewportW / layoutTotal : 42.0;
+              final fitPps = layoutTotal > 0 ? viewportW / layoutTotal : 42.0;
               final pps = (_nsPps ?? fitPps).clamp(4.0, 400.0);
               var contentW = layoutTotal * pps;
               if (contentW < viewportW) contentW = viewportW;
@@ -3774,339 +3990,361 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 // lane/block taps are unaffected (a drag only
                 // wins after the touch slop, like every editor).
                 onHorizontalDragUpdate: maxScroll > 0
-                    ? (d) => setState(() => _nsScrollX =
-                        (_nsScrollX - d.delta.dx).clamp(0.0, maxScroll))
+                    ? (d) => setState(
+                        () => _nsScrollX = (_nsScrollX - d.delta.dx).clamp(
+                          0.0,
+                          maxScroll,
+                        ),
+                      )
                     : null,
                 child: Stack(
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (!compact && layoutTotal > 0) ...[
-                        Row(
-                          children: [
-                            const SizedBox(width: 52),
-                            Expanded(
-                              child: GestureDetector(
-                                key: const Key('tlRuler'),
-                                behavior: HitTestBehavior.opaque,
-                                // B2: tap or drag on the ruler
-                                // scrubs the playhead.
-                                onTapDown: (d) => _scrubTo(project,
-                                    (d.localPosition.dx + scrollX) / pps),
-                                onHorizontalDragStart: (d) => _scrubTo(
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (!compact && layoutTotal > 0) ...[
+                          Row(
+                            children: [
+                              const SizedBox(width: 52),
+                              Expanded(
+                                child: GestureDetector(
+                                  key: const Key('tlRuler'),
+                                  behavior: HitTestBehavior.opaque,
+                                  // B2: tap or drag on the ruler
+                                  // scrubs the playhead.
+                                  onTapDown: (d) => _scrubTo(
                                     project,
-                                    (d.localPosition.dx + scrollX) / pps),
-                                onHorizontalDragUpdate: (d) => _scrubTo(
+                                    (d.localPosition.dx + scrollX) / pps,
+                                  ),
+                                  onHorizontalDragStart: (d) => _scrubTo(
                                     project,
-                                    (d.localPosition.dx + scrollX) / pps),
-                                child: SizedBox(
-                                  height: 16,
-                                  child: Stack(
-                                    clipBehavior: Clip.hardEdge,
-                                    children: [
-                                      Positioned(
-                                        left: -scrollX,
-                                        top: 0,
-                                        width: contentW,
-                                        child: CustomPaint(
-                                          size: Size(contentW, 16),
-                                          painter: _NsRulerPainter(
-                                            pps: pps,
-                                            totalSec: layoutTotal,
+                                    (d.localPosition.dx + scrollX) / pps,
+                                  ),
+                                  onHorizontalDragUpdate: (d) => _scrubTo(
+                                    project,
+                                    (d.localPosition.dx + scrollX) / pps,
+                                  ),
+                                  child: SizedBox(
+                                    height: 16,
+                                    child: Stack(
+                                      clipBehavior: Clip.hardEdge,
+                                      children: [
+                                        Positioned(
+                                          left: -scrollX,
+                                          top: 0,
+                                          width: contentW,
+                                          child: CustomPaint(
+                                            size: Size(contentW, 16),
+                                            painter: _NsRulerPainter(
+                                              pps: pps,
+                                              totalSec: layoutTotal,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                      ],
-                      _laneRow(
-                        'V1',
-                        laneViewport(
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                        ],
+                        _laneRow(
+                          'V1',
+                          laneViewport(
                             v1Hidden ? 12.0 : (compact ? 38.0 : 50.0),
                             v1Hidden
                                 ? _nsLaneHiddenStrip()
-                                : _videoLane(project, compact, pps)),
-                        laneId: 'v1',
-                      ),
-                      const SizedBox(height: 4),
-                      _laneRow(
-                        'A1',
-                        laneViewport(
-                          a1Hidden ? 12 : 24,
-                          a1Hidden
-                              ? _nsLaneHiddenStrip()
-                              : InkWell(
-                          onTap: () => setState(() {
-                            _activeTool = 'voice';
-                            _timelineTab = 'voice';
-                          }),
-                          // v1.16.0 G5 (B7): the voiceover's real
-                          // waveform under the label, spanning the
-                          // voiceover's own duration on the scale.
-                          child: Stack(
-                            children: [
-                              Container(
-                                height: 24,
-                                decoration: BoxDecoration(
-                                  color: hasVoice
-                                      ? const Color(0x1AFFC800)
-                                      : const Color(0x0DFFFFFF),
-                                  borderRadius: BorderRadius.circular(5),
-                                  border: Border.all(
-                                    color: hasVoice
-                                        ? const Color(0x40FFC800)
-                                        : const Color(0x14FFFFFF),
-                                  ),
-                                ),
-                              ),
-                              if (hasVoice &&
-                                  project.voiceoverDurationSec != null &&
-                                  (_nsWaveCache[
-                                              'vo|${project.voiceoverPath}'] ??
-                                          '')
-                                      .isNotEmpty)
-                                Positioned(
-                                  left: 0,
-                                  top: 0,
-                                  bottom: 0,
-                                  width: project.voiceoverDurationSec! *
-                                      pps,
-                                  child: Opacity(
-                                    opacity: 0.85,
-                                    child: Image.file(
-                                      File(_nsWaveCache[
-                                          'vo|${project.voiceoverPath}']!),
-                                      fit: BoxFit.fill,
-                                      errorBuilder: (_, _, _) =>
-                                          const SizedBox.shrink(),
+                                : _videoLane(project, compact, pps),
+                          ),
+                          laneId: 'v1',
+                        ),
+                        const SizedBox(height: 4),
+                        _laneRow(
+                          'A1',
+                          laneViewport(
+                            a1Hidden ? 12 : 24,
+                            a1Hidden
+                                ? _nsLaneHiddenStrip()
+                                : InkWell(
+                                    onTap: () => setState(() {
+                                      _activeTool = 'voice';
+                                      _timelineTab = 'voice';
+                                    }),
+                                    // v1.16.0 G5 (B7): the voiceover's real
+                                    // waveform under the label, spanning the
+                                    // voiceover's own duration on the scale.
+                                    child: Stack(
+                                      children: [
+                                        Container(
+                                          height: 24,
+                                          decoration: BoxDecoration(
+                                            color: hasVoice
+                                                ? const Color(0x1AFFC800)
+                                                : const Color(0x0DFFFFFF),
+                                            borderRadius: BorderRadius.circular(
+                                              5,
+                                            ),
+                                            border: Border.all(
+                                              color: hasVoice
+                                                  ? const Color(0x40FFC800)
+                                                  : const Color(0x14FFFFFF),
+                                            ),
+                                          ),
+                                        ),
+                                        if (hasVoice &&
+                                            project.voiceoverDurationSec !=
+                                                null &&
+                                            (_nsWaveCache['vo|${project.voiceoverPath}'] ??
+                                                    '')
+                                                .isNotEmpty)
+                                          Positioned(
+                                            left: 0,
+                                            top: 0,
+                                            bottom: 0,
+                                            width:
+                                                project.voiceoverDurationSec! *
+                                                pps,
+                                            child: Opacity(
+                                              opacity: 0.85,
+                                              child: Image.file(
+                                                File(
+                                                  _nsWaveCache['vo|${project.voiceoverPath}']!,
+                                                ),
+                                                fit: BoxFit.fill,
+                                                errorBuilder: (_, _, _) =>
+                                                    const SizedBox.shrink(),
+                                              ),
+                                            ),
+                                          ),
+                                        Container(
+                                          height: 24,
+                                          alignment: Alignment.centerLeft,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                          ),
+                                          child: Text(
+                                            hasVoice
+                                                ? 'VO \u2022 Voiceover'
+                                                      '${project.voiceoverDurationSec != null ? ' \u2022 ${_fmtDur(project.voiceoverDurationSec!)}' : ''}'
+                                                : 'No voiceover — create one from the Voice tool',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: hasVoice
+                                                  ? FontWeight.w600
+                                                  : FontWeight.normal,
+                                              color: hasVoice
+                                                  ? const Color(0xFFFFC800)
+                                                  : const Color(0xFF5E646F),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                ),
-                              Container(
-                                height: 24,
-                                alignment: Alignment.centerLeft,
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 8),
-                                child: Text(
-                                  hasVoice
-                                      ? 'VO \u2022 Voiceover'
-                                          '${project.voiceoverDurationSec != null ? ' \u2022 ${_fmtDur(project.voiceoverDurationSec!)}' : ''}'
-                                      : 'No voiceover — create one from the Voice tool',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: hasVoice
-                                        ? FontWeight.w600
-                                        : FontWeight.normal,
-                                    color: hasVoice
-                                        ? const Color(0xFFFFC800)
-                                        : const Color(0xFF5E646F),
-                                  ),
-                                ),
-                              ),
-                            ],
                           ),
-                          ),
+                          laneId: 'a1',
                         ),
-                        laneId: 'a1',
-                      ),
-                      const SizedBox(height: 4),
-                      _laneRow(
-                        'A2',
-                        laneViewport(
-                          a2Hidden ? 12 : 24,
-                          a2Hidden
-                              ? _nsLaneHiddenStrip()
-                              : InkWell(
-                          onTap: () => setState(() => _activeTool = 'audio'),
-                          // v1.16.0 G5 (B7): the store music's
-                          // waveform under the label (built-in
-                          // asset music has no file to render —
-                          // the label alone shows, as before).
-                          child: Stack(
-                            children: [
-                              Container(
-                                height: 24,
-                                decoration: BoxDecoration(
-                                  color: const Color(0x0DFFFFFF),
-                                  borderRadius: BorderRadius.circular(5),
-                                  border: Border.all(
-                                      color: const Color(0x14FFFFFF)),
-                                ),
-                              ),
-                              if (project.storeMusicPath != null &&
-                                  (_nsWaveCache[
-                                              'mu|${project.storeMusicPath}'] ??
-                                          '')
-                                      .isNotEmpty)
-                                Positioned(
-                                  left: 0,
-                                  right: 0,
-                                  top: 0,
-                                  bottom: 0,
-                                  child: Opacity(
-                                    opacity: 0.55,
-                                    child: Image.file(
-                                      File(_nsWaveCache[
-                                          'mu|${project.storeMusicPath}']!),
-                                      fit: BoxFit.fill,
-                                      errorBuilder: (_, _, _) =>
-                                          const SizedBox.shrink(),
+                        const SizedBox(height: 4),
+                        _laneRow(
+                          'A2',
+                          laneViewport(
+                            a2Hidden ? 12 : 24,
+                            a2Hidden
+                                ? _nsLaneHiddenStrip()
+                                : InkWell(
+                                    onTap: () =>
+                                        setState(() => _activeTool = 'audio'),
+                                    // v1.16.0 G5 (B7): the store music's
+                                    // waveform under the label (built-in
+                                    // asset music has no file to render —
+                                    // the label alone shows, as before).
+                                    child: Stack(
+                                      children: [
+                                        Container(
+                                          height: 24,
+                                          decoration: BoxDecoration(
+                                            color: const Color(0x0DFFFFFF),
+                                            borderRadius: BorderRadius.circular(
+                                              5,
+                                            ),
+                                            border: Border.all(
+                                              color: const Color(0x14FFFFFF),
+                                            ),
+                                          ),
+                                        ),
+                                        if (project.storeMusicPath != null &&
+                                            (_nsWaveCache['mu|${project.storeMusicPath}'] ??
+                                                    '')
+                                                .isNotEmpty)
+                                          Positioned(
+                                            left: 0,
+                                            right: 0,
+                                            top: 0,
+                                            bottom: 0,
+                                            child: Opacity(
+                                              opacity: 0.55,
+                                              child: Image.file(
+                                                File(
+                                                  _nsWaveCache['mu|${project.storeMusicPath}']!,
+                                                ),
+                                                fit: BoxFit.fill,
+                                                errorBuilder: (_, _, _) =>
+                                                    const SizedBox.shrink(),
+                                              ),
+                                            ),
+                                          ),
+                                        Container(
+                                          height: 24,
+                                          alignment: Alignment.centerLeft,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                          ),
+                                          child: Text(
+                                            _selectedMusicLabel(project),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 10.5,
+                                              color: Color(0xFFC4C9D0),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                ),
-                              Container(
-                                height: 24,
-                                alignment: Alignment.centerLeft,
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 8),
-                                child: Text(
-                                  _selectedMusicLabel(project),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 10.5,
-                                    color: Color(0xFFC4C9D0),
-                                  ),
-                                ),
-                              ),
-                            ],
                           ),
-                          ),
-                        ),
-                        laneId: 'a2',
-                        musicMuted: !project.voiceMusicEnabled,
-                        onToggleMusic: () {
-                          setState(() => project.voiceMusicEnabled =
-                              !project.voiceMusicEnabled);
-                          _scheduleSave();
-                        },
-                      ),
-                      const SizedBox(height: 4),
-                      _laneRow(
-                        'TC',
-                        laneViewport(
-                          tcHidden ? 12 : 24,
-                          tcHidden
-                              ? _nsLaneHiddenStrip()
-                              : InkWell(
-                          onTap: () => setState(() {
-                            _activeTool = 'ticker';
-                            _timelineTab = 'ticker';
-                          }),
-                          child: Container(
-                            height: 24,
-                            alignment: Alignment.centerLeft,
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 8),
-                            decoration: BoxDecoration(
-                              color: const Color(0x0DFFFFFF),
-                              borderRadius: BorderRadius.circular(5),
-                              border: Border.all(
-                                  color: const Color(0x14FFFFFF)),
-                            ),
-                            child: Text(
-                              tickerText.isEmpty
-                                  ? 'Ticker is empty'
-                                  : tickerText,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                color: tickerText.isEmpty
-                                    ? const Color(0xFF5E646F)
-                                    : const Color(0xFFC4C9D0),
-                              ),
-                            ),
-                          ),
-                          ),
-                        ),
-                        laneId: 'tc',
-                      ),
-                    ],
-                  ),
-                  // The gold playhead at the EFFECTIVE position,
-                  // across the lanes (label column included — the
-                  // reference draws it across the whole panel).
-                  // Time-scale: left = 52 + sec × pps − scroll;
-                  // it hides while scrolled out of view.
-                  if (layoutTotal > 0 &&
-                      playheadLeft >= 51 &&
-                      playheadLeft <= constraints.maxWidth - 2)
-                    Positioned(
-                      left: playheadLeft,
-                      top: 0,
-                      bottom: 0,
-                      child: Container(
-                        key: const Key('tlPlayhead'),
-                        width: 2,
-                        color: const Color(0xFFFFC800),
-                      ),
-                    ),
-                  // v1.15.0 G5 (B9): timeline markers — gold flag
-                  // lines across the lanes at their saved seconds
-                  // (same pixel math as the playhead). Tap a
-                  // marker to remove it.
-                  for (var mi = 0;
-                      mi < project.timelineMarkers.length;
-                      mi++)
-                    if (52 + project.timelineMarkers[mi] * pps - scrollX >=
-                            46 &&
-                        52 + project.timelineMarkers[mi] * pps - scrollX <=
-                            constraints.maxWidth - 4)
-                      Positioned(
-                        left: 52 +
-                            project.timelineMarkers[mi] * pps -
-                            scrollX -
-                            5,
-                        top: 0,
-                        bottom: 0,
-                        child: GestureDetector(
-                          key: Key('nsMarker-$mi'),
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () {
-                            setState(() {
-                              project.timelineMarkers =
-                                  NewsProject.toggledTimelineMarkers(
-                                project.timelineMarkers,
-                                project.timelineMarkers[mi],
-                              );
-                            });
+                          laneId: 'a2',
+                          musicMuted: !project.voiceMusicEnabled,
+                          onToggleMusic: () {
+                            setState(
+                              () => project.voiceMusicEnabled =
+                                  !project.voiceMusicEnabled,
+                            );
                             _scheduleSave();
                           },
-                          child: SizedBox(
-                            width: 12,
-                            child: Stack(
-                              children: [
-                                Center(
-                                  child: Container(
-                                    width: 2,
-                                    color: const Color(0xFFFFC800),
+                        ),
+                        const SizedBox(height: 4),
+                        _laneRow(
+                          'TC',
+                          laneViewport(
+                            tcHidden ? 12 : 24,
+                            tcHidden
+                                ? _nsLaneHiddenStrip()
+                                : InkWell(
+                                    onTap: () => setState(() {
+                                      _activeTool = 'ticker';
+                                      _timelineTab = 'ticker';
+                                    }),
+                                    child: Container(
+                                      height: 24,
+                                      alignment: Alignment.centerLeft,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0x0DFFFFFF),
+                                        borderRadius: BorderRadius.circular(5),
+                                        border: Border.all(
+                                          color: const Color(0x14FFFFFF),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        tickerText.isEmpty
+                                            ? 'Ticker is empty'
+                                            : tickerText,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          color: tickerText.isEmpty
+                                              ? const Color(0xFF5E646F)
+                                              : const Color(0xFFC4C9D0),
+                                        ),
+                                      ),
+                                    ),
                                   ),
-                                ),
-                                const Positioned(
-                                  top: 0,
-                                  left: 1,
-                                  child: Icon(
-                                    Icons.bookmark,
-                                    size: 11,
-                                    color: Color(0xFFFFC800),
+                          ),
+                          laneId: 'tc',
+                        ),
+                      ],
+                    ),
+                    // The gold playhead at the EFFECTIVE position,
+                    // across the lanes (label column included — the
+                    // reference draws it across the whole panel).
+                    // Time-scale: left = 52 + sec × pps − scroll;
+                    // it hides while scrolled out of view.
+                    if (layoutTotal > 0 &&
+                        playheadLeft >= 51 &&
+                        playheadLeft <= constraints.maxWidth - 2)
+                      Positioned(
+                        left: playheadLeft,
+                        top: 0,
+                        bottom: 0,
+                        child: Container(
+                          key: const Key('tlPlayhead'),
+                          width: 2,
+                          color: const Color(0xFFFFC800),
+                        ),
+                      ),
+                    // v1.15.0 G5 (B9): timeline markers — gold flag
+                    // lines across the lanes at their saved seconds
+                    // (same pixel math as the playhead). Tap a
+                    // marker to remove it.
+                    for (var mi = 0; mi < project.timelineMarkers.length; mi++)
+                      if (52 + project.timelineMarkers[mi] * pps - scrollX >=
+                              46 &&
+                          52 + project.timelineMarkers[mi] * pps - scrollX <=
+                              constraints.maxWidth - 4)
+                        Positioned(
+                          left:
+                              52 +
+                              project.timelineMarkers[mi] * pps -
+                              scrollX -
+                              5,
+                          top: 0,
+                          bottom: 0,
+                          child: GestureDetector(
+                            key: Key('nsMarker-$mi'),
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {
+                              setState(() {
+                                project.timelineMarkers =
+                                    NewsProject.toggledTimelineMarkers(
+                                      project.timelineMarkers,
+                                      project.timelineMarkers[mi],
+                                    );
+                              });
+                              _scheduleSave();
+                            },
+                            child: SizedBox(
+                              width: 12,
+                              child: Stack(
+                                children: [
+                                  Center(
+                                    child: Container(
+                                      width: 2,
+                                      color: const Color(0xFFFFC800),
+                                    ),
                                   ),
-                                ),
-                              ],
+                                  const Positioned(
+                                    top: 0,
+                                    left: 1,
+                                    child: Icon(
+                                      Icons.bookmark,
+                                      size: 11,
+                                      color: Color(0xFFFFC800),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                ],
+                  ],
                 ),
               );
             },
@@ -4155,8 +4393,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                   style: IconButton.styleFrom(
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  constraints:
-                      const BoxConstraints(minWidth: 15, minHeight: 15),
+                  constraints: const BoxConstraints(
+                    minWidth: 15,
+                    minHeight: 15,
+                  ),
                   icon: Icon(
                     hidden ? Icons.visibility_off : Icons.visibility,
                     size: 12,
@@ -4179,8 +4419,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                   style: IconButton.styleFrom(
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  constraints:
-                      const BoxConstraints(minWidth: 15, minHeight: 15),
+                  constraints: const BoxConstraints(
+                    minWidth: 15,
+                    minHeight: 15,
+                  ),
                   icon: Icon(
                     musicMuted! ? Icons.volume_off : Icons.volume_up,
                     size: 12,
@@ -4203,12 +4445,12 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
 
   /// The slim strip shown in place of a hidden lane (B10).
   Widget _nsLaneHiddenStrip() => Container(
-        height: 12,
-        decoration: BoxDecoration(
-          border: Border.all(color: const Color(0x14FFFFFF)),
-          borderRadius: BorderRadius.circular(4),
-        ),
-      );
+    height: 12,
+    decoration: BoxDecoration(
+      border: Border.all(color: const Color(0x14FFFFFF)),
+      borderRadius: BorderRadius.circular(4),
+    ),
+  );
 
   Widget _videoLane(NewsProject project, bool compact, double pps) {
     final h = compact ? 38.0 : 50.0;
@@ -4244,96 +4486,100 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               left: starts[i] * pps,
               top: 0,
               height: h,
-              width: ((_entryDurationSec(project, i) ?? 3.0) * pps)
-                  .clamp(24.0, double.infinity),
+              width: ((_entryDurationSec(project, i) ?? 3.0) * pps).clamp(
+                24.0,
+                double.infinity,
+              ),
               child: GestureDetector(
                 // v1.15.0 G5 (B4): long-press + drag reorders the
                 // clip (live pair swap in the model).
                 onLongPressStart: (d) => _nsReorderStart(project, i, d),
-                onLongPressMoveUpdate: (d) =>
-                    _nsReorderMove(project, d, pps),
+                onLongPressMoveUpdate: (d) => _nsReorderMove(project, d, pps),
                 onLongPressEnd: (_) => _nsReorderEnd(),
                 onLongPressCancel: () => _nsReorderEnd(),
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
                     InkWell(
-                key: Key('tlClip-$i'),
-                // P1-3: tapping a clip SELECTS it (gold border)
-                // and opens the Media panel, whose Trim & Split
-                // controls act on this entry.
-                onTap: () => setState(() {
-                  _selectedClipIndex = i;
-                  _activeTool = 'media';
-                  _timelineTab = 'clips';
-                }),
-                child: Container(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(5),
-                    border: Border.all(
-                      color: _selectedClipIndex == i
-                          ? const Color(0xFFFFC800)
-                          : const Color(0x00000000),
-                      width: _nsDragIndex == i ? 2.5 : 1.5,
-                    ),
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(5),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        // v1.16.0 G5 (B7): a filmstrip of frames
-                        // across the clip when it was generated;
-                        // otherwise the single first-frame thumb.
-                        if (_clipStrips[project.clipPaths[i]] != null)
-                          Row(
-                            children: [
-                              for (final f
-                                  in _clipStrips[project.clipPaths[i]]!)
-                                Expanded(
-                                  child: Image.file(
-                                    File(f),
-                                    fit: BoxFit.cover,
-                                    height: h,
-                                    errorBuilder: (_, _, _) =>
-                                        Container(
-                                            color:
-                                                TjProTheme.motionPanel),
-                                  ),
-                                ),
-                            ],
-                          )
-                        else if (_clipThumbs[project.clipPaths[i]] != null)
-                          Image.file(
-                            File(_clipThumbs[project.clipPaths[i]]!),
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) =>
-                                Container(color: TjProTheme.motionPanel),
-                          )
-                        else
-                          Container(color: TjProTheme.motionPanel),
-                        Positioned(
-                          left: 5,
-                          bottom: 3,
-                          right: 5,
-                          child: Text(
-                            '${p.basename(project.clipPaths[i])}'
-                            '${_entryDurationSec(project, i) != null ? ' • ${_fmtDur(_entryDurationSec(project, i)!)}' : ''}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 9.5,
-                              color: Color(0xFFD8DCE2),
-                              shadows: [
-                                Shadow(color: Colors.black, blurRadius: 3),
-                              ],
-                            ),
+                      key: Key('tlClip-$i'),
+                      // P1-3: tapping a clip SELECTS it (gold border)
+                      // and opens the Media panel, whose Trim & Split
+                      // controls act on this entry.
+                      onTap: () => setState(() {
+                        _selectedClipIndex = i;
+                        _activeTool = 'media';
+                        _timelineTab = 'clips';
+                      }),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(
+                            color: _selectedClipIndex == i
+                                ? const Color(0xFFFFC800)
+                                : const Color(0x00000000),
+                            width: _nsDragIndex == i ? 2.5 : 1.5,
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(5),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              // v1.16.0 G5 (B7): a filmstrip of frames
+                              // across the clip when it was generated;
+                              // otherwise the single first-frame thumb.
+                              if (_clipStrips[project.clipPaths[i]] != null)
+                                Row(
+                                  children: [
+                                    for (final f
+                                        in _clipStrips[project.clipPaths[i]]!)
+                                      Expanded(
+                                        child: Image.file(
+                                          File(f),
+                                          fit: BoxFit.cover,
+                                          height: h,
+                                          errorBuilder: (_, _, _) => Container(
+                                            color: TjProTheme.motionPanel,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                )
+                              else if (_clipThumbs[project.clipPaths[i]] !=
+                                  null)
+                                Image.file(
+                                  File(_clipThumbs[project.clipPaths[i]]!),
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, _, _) =>
+                                      Container(color: TjProTheme.motionPanel),
+                                )
+                              else
+                                Container(color: TjProTheme.motionPanel),
+                              Positioned(
+                                left: 5,
+                                bottom: 3,
+                                right: 5,
+                                child: Text(
+                                  '${p.basename(project.clipPaths[i])}'
+                                  '${_entryDurationSec(project, i) != null ? ' • ${_fmtDur(_entryDurationSec(project, i)!)}' : ''}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 9.5,
+                                    color: Color(0xFFD8DCE2),
+                                    shadows: [
+                                      Shadow(
+                                        color: Colors.black,
+                                        blurRadius: 3,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                     // v1.15.0 G5 (B3): drag-trim handles on the
                     // SELECTED clip's two edges (file seconds ==
@@ -4347,12 +4593,15 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                         child: GestureDetector(
                           key: Key('nsTrimL-$i'),
                           behavior: HitTestBehavior.opaque,
-                          onHorizontalDragUpdate: (d) => _nsDragTrim(
-                              project, i, true, d.delta.dx, pps),
+                          onHorizontalDragUpdate: (d) =>
+                              _nsDragTrim(project, i, true, d.delta.dx, pps),
                           child: Container(
                             color: const Color(0x40FFC800),
-                            child: const Icon(Icons.drag_indicator,
-                                size: 11, color: Color(0xFFFFC800)),
+                            child: const Icon(
+                              Icons.drag_indicator,
+                              size: 11,
+                              color: Color(0xFFFFC800),
+                            ),
                           ),
                         ),
                       ),
@@ -4364,12 +4613,15 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                         child: GestureDetector(
                           key: Key('nsTrimR-$i'),
                           behavior: HitTestBehavior.opaque,
-                          onHorizontalDragUpdate: (d) => _nsDragTrim(
-                              project, i, false, d.delta.dx, pps),
+                          onHorizontalDragUpdate: (d) =>
+                              _nsDragTrim(project, i, false, d.delta.dx, pps),
                           child: Container(
                             color: const Color(0x40FFC800),
-                            child: const Icon(Icons.drag_indicator,
-                                size: 11, color: Color(0xFFFFC800)),
+                            child: const Icon(
+                              Icons.drag_indicator,
+                              size: 11,
+                              color: Color(0xFFFFC800),
+                            ),
                           ),
                         ),
                       ),
@@ -4406,8 +4658,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     final templateLabel = _templateLabel(project);
     // v1.5.1 (#51/#52): the resolved preview inputs — a Text
     // Style's font ref wins over the surface's own font choice.
-    final headlineStyle =
-        _libraryById(_textStyles, project.headlineStyleId);
+    final headlineStyle = _libraryById(_textStyles, project.headlineStyleId);
     final tickerStyle = _libraryById(_textStyles, project.tickerStyleId);
     final headlineFamily = newsFontFamilyForId(
       headlineStyle?.recipe.styleFontRef ?? project.headlineFontId,
@@ -4422,7 +4673,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ? null
         : libraryStyleShadows(tickerStyle.recipe);
     final effectItem = _libraryById(_effects, project.effectId);
-    final gradeEffect = (effectItem != null &&
+    final gradeEffect =
+        (effectItem != null &&
             effectItem.recipe.kind == 'grade' &&
             !effectItem.recipe.grade.isIdentity)
         ? effectItem.recipe.grade
@@ -4439,154 +4691,102 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     // those actions lives in its tool (Media / Template /
     // Ribbons), the editors' single-bottom-line pattern. The
     // bottom info card (#64) is deleted.
-    return Column(
-      key: const Key('makerList'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _projectBar(preset, project, templateLabel),
-        // Portrait/landscape switch (audit 2026-11-29): the Maker
-        // used to be 9:16-only while the export screen offered
-        // 16:9, so landscape existed only at export and the user
-        // could not find it while making the video. The switch
-        // writes the project's aspect — canvas, ticker, ribbons,
-        // captions and guides all follow it — and the export
-        // screen starts from the same aspect.
-        //
-        // Keyboard fix (v1.32.0): the row is hidden while the
-        // keyboard is open. Its height is text-scale dependent
-        // (measured 56 px at 1.0x, 89 px at 1.3x as the labels
-        // wrap), so no fixed chrome allowance can cover it — and
-        // with it visible the Column overflowed by 33 px on the
-        // user's phone. While typing it is irrelevant anyway; it
-        // returns the moment the keyboard closes.
-        if (MediaQuery.of(context).viewInsets.bottom <= 0)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            child: Row(
-              children: [
-                const Text(
-                  'Format',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xFFAEB4BD),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                // Expanded (fix 2026-11-29): without it the button
-                // takes its intrinsic width and overflows the row by
-                // ~155 px on a 393 px phone — the G4 tests caught it,
-                // and a real phone clips the same way. showSelectedIcon
-                // off: the check icon only eats segment width.
-                Expanded(
-                  child: SegmentedButton<String>(
-                    key: const Key('makerAspectSelector'),
-                    showSelectedIcon: false,
-                    segments: const [
-                      ButtonSegment(value: '9:16', label: Text('9:16 Reel')),
-                      ButtonSegment(
-                        value: '16:9',
-                        label: Text('16:9 Landscape'),
-                      ),
-                    ],
-                    selected: {project.aspect},
-                    onSelectionChanged: (s) => _setMakerAspect(s.first),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
-            child: Container(
-              decoration: BoxDecoration(
-                color: const Color(0xFF0E1118),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: const Color(0x1FFFFFFF)),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: LayoutBuilder(
-            builder: (context, constraints) {
-              // Build 12 (point #14b): the EXPANDED hero
-              // preview — the canvas takes the WHOLE region the
-              // layout leaves it (the old 60%-of-screen cap is
-              // gone for News Studio), still width-fitted so
-              // the full template — ribbons, ticker, logo —
-              // is always fully visible, never cropped.
-              final ar = project.aspectRatio;
-              var previewH = constraints.maxHeight;
-              if (previewH * ar > constraints.maxWidth) {
-                previewH = constraints.maxWidth / ar;
-              }
-              return Container(
-                color: Colors.black,
-                alignment: Alignment.center,
-                child: _withElementGestures(
-                  project,
-                  previewPreset,
-                  height: previewH,
-                  project.templateKind == 'nigraanFinal'
-                      ? project.clipPaths.isEmpty
-                          ? NigraanFinalPreview(
-                              preset: previewPreset,
-                              fontReady: _fontReady,
-                              height: previewH,
-                              aspectRatio: project.aspectRatio,
-                              elementOverrides: project.elementOverrides,
-                              tickerLabel: project.tickerLabel.isEmpty
-                                  ? null
-                                  : project.tickerLabel,
-                              headlineFontFamily: headlineFamily,
-                              tickerFontFamily: tickerFamily,
-                              headlineTextColor:
-                                  headlineStyle?.recipe.styleColor,
-                              tickerTextColor:
-                                  tickerStyle?.recipe.styleColor,
-                              tickerLabelColor:
-                                  tickerStyle?.recipe.styleLabelBackground,
-                              headlineShadows: headlineShadows,
-                              tickerShadows: tickerShadows,
-                              reporterPhotoPath: project.reporterPhotoPath,
-                              reporterName: project.reporterName,
-                              reporterFontFamily: reporterFamily,
-                              logoRotate: previewPreset.logoRotate,
-                            )
-                          // The user's own video/photo sits in the
-                          // template's main area — the same
-                          // composite the export renders.
-                          : TemplateMediaPreview(
-                              key: const Key('makerMediaPreview'),
-                              onPlayerController: _onTransportController,
-                              preset: previewPreset,
-                              mediaPaths: project.clipPaths,
-                              fontReady: _fontReady,
-                              height: previewH,
-                              aspectRatio: project.aspectRatio,
-                              elementOverrides: project.elementOverrides,
-                              tickerLabel: project.tickerLabel.isEmpty
-                                  ? null
-                                  : project.tickerLabel,
-                              headlineFontFamily: headlineFamily,
-                              tickerFontFamily: tickerFamily,
-                              headlineTextColor:
-                                  headlineStyle?.recipe.styleColor,
-                              tickerTextColor:
-                                  tickerStyle?.recipe.styleColor,
-                              tickerLabelColor:
-                                  tickerStyle?.recipe.styleLabelBackground,
-                              headlineShadows: headlineShadows,
-                              tickerShadows: tickerShadows,
-                              reporterPhotoPath: project.reporterPhotoPath,
-                              reporterName: project.reporterName,
-                              reporterFontFamily: reporterFamily,
-                              logoRotate: previewPreset.logoRotate,
-                              gradeEffect: gradeEffect,
-                            )
-                      : project.templateKind == 'breaking'
+    // §11 Item B — the preview card (Padding > card Container > Stack) and the lower zone's content are built once here; only their WRAPPERS change below (fixed SizedBox vs Expanded), so portrait and landscape share the one card and the one panel.
+    final previewCard = Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
+      child: Container(
+        decoration: BoxDecoration(
+          color: const Color(0xFF0E1118),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: const Color(0x1FFFFFFF)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  // Build 12 (point #14b): the EXPANDED hero
+                  // preview — the canvas takes the WHOLE region the
+                  // layout leaves it (the old 60%-of-screen cap is
+                  // gone for News Studio), still width-fitted so
+                  // the full template — ribbons, ticker, logo —
+                  // is always fully visible, never cropped.
+                  final ar = project.aspectRatio;
+                  var previewH = constraints.maxHeight;
+                  if (previewH * ar > constraints.maxWidth) {
+                    previewH = constraints.maxWidth / ar;
+                  }
+                  return Container(
+                    color: Colors.black,
+                    alignment: Alignment.center,
+                    child: _withElementGestures(
+                      project,
+                      previewPreset,
+                      height: previewH,
+                      project.templateKind == 'nigraanFinal'
+                          ? project.clipPaths.isEmpty
+                                ? NigraanFinalPreview(
+                                    preset: previewPreset,
+                                    fontReady: _fontReady,
+                                    height: previewH,
+                                    aspectRatio: project.aspectRatio,
+                                    elementOverrides: project.elementOverrides,
+                                    tickerLabel: project.tickerLabel.isEmpty
+                                        ? null
+                                        : project.tickerLabel,
+                                    headlineFontFamily: headlineFamily,
+                                    tickerFontFamily: tickerFamily,
+                                    headlineTextColor:
+                                        headlineStyle?.recipe.styleColor,
+                                    tickerTextColor:
+                                        tickerStyle?.recipe.styleColor,
+                                    tickerLabelColor: tickerStyle
+                                        ?.recipe
+                                        .styleLabelBackground,
+                                    headlineShadows: headlineShadows,
+                                    tickerShadows: tickerShadows,
+                                    reporterPhotoPath:
+                                        project.reporterPhotoPath,
+                                    reporterName: project.reporterName,
+                                    reporterFontFamily: reporterFamily,
+                                    logoRotate: previewPreset.logoRotate,
+                                  )
+                                // The user's own video/photo sits in the
+                                // template's main area — the same
+                                // composite the export renders.
+                                : TemplateMediaPreview(
+                                    key: const Key('makerMediaPreview'),
+                                    onPlayerController: _onTransportController,
+                                    preset: previewPreset,
+                                    mediaPaths: project.clipPaths,
+                                    fontReady: _fontReady,
+                                    height: previewH,
+                                    aspectRatio: project.aspectRatio,
+                                    mediaFitContain: _mediaFitContain,
+                                    elementOverrides: project.elementOverrides,
+                                    tickerLabel: project.tickerLabel.isEmpty
+                                        ? null
+                                        : project.tickerLabel,
+                                    headlineFontFamily: headlineFamily,
+                                    tickerFontFamily: tickerFamily,
+                                    headlineTextColor:
+                                        headlineStyle?.recipe.styleColor,
+                                    tickerTextColor:
+                                        tickerStyle?.recipe.styleColor,
+                                    tickerLabelColor: tickerStyle
+                                        ?.recipe
+                                        .styleLabelBackground,
+                                    headlineShadows: headlineShadows,
+                                    tickerShadows: tickerShadows,
+                                    reporterPhotoPath:
+                                        project.reporterPhotoPath,
+                                    reporterName: project.reporterName,
+                                    reporterFontFamily: reporterFamily,
+                                    logoRotate: previewPreset.logoRotate,
+                                    gradeEffect: gradeEffect,
+                                  )
+                          : project.templateKind == 'breaking'
                           ? BreakingTemplatePreview(
                               key: const Key('makerBreakingPreview'),
                               template: BreakingTemplate.fromProject(
@@ -4598,6 +4798,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                               fontReady: _fontReady,
                               height: previewH,
                               aspectRatio: project.aspectRatio,
+                              reporterPhotoPath: project.reporterPhotoPath,
+                              reporterName: project.reporterName,
+                              reporterFontFamily: reporterFamily,
+                              elementOverrides: project.elementOverrides,
                             )
                           : ClassicPreview(
                               key: const Key('makerClassicPreview'),
@@ -4606,215 +4810,292 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                               height: previewH,
                               aspectRatio: project.aspectRatio,
                             ),
-                ),
-              );
-            },
                     ),
-                  ),
-                  // P1-2 (tools-fix wave): the CAPTIONS layer of
-                  // the composed preview. Before this, the caption
-                  // style/position/size choices were invisible in
-                  // the Maker — the fields were read only by the
-                  // export's ASS builder, so the panel was blind.
-                  // The overlay renders the active subtitle line
-                  // with the SAME style values the export uses
-                  // (the Caption Studio's exact argument pattern),
-                  // positioned on the same centred 9:16 box the
-                  // preview widgets render into.
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final line = _activeCaptionLine(project);
-                          if (line == null) {
-                            return const SizedBox.shrink();
-                          }
-                          final ar = project.aspectRatio;
-                          var boxH = constraints.maxHeight;
-                          if (boxH * ar > constraints.maxWidth) {
-                            boxH = constraints.maxWidth / ar;
-                          }
-                          final boxW = boxH * ar;
-                          final style = StudioCaptionStyles.byId(
-                            project.captionStyleId,
-                          );
-                          return Center(
-                            child: SizedBox(
-                              key: const Key('makerCaptionOverlay'),
-                              width: boxW,
-                              height: boxH,
-                              child: Align(
-                                alignment: switch (project.captionPosition) {
-                                  CaptionPosition.top =>
-                                    Alignment.topCenter,
-                                  CaptionPosition.middle =>
-                                    Alignment.center,
-                                  CaptionPosition.bottom =>
-                                    Alignment.bottomCenter,
-                                },
-                                child: Padding(
-                                  padding: const EdgeInsets.all(10),
-                                  child: StyledCaptionPreview(
-                                    line: line,
-                                    style: style,
-                                    positionSec: _transportPosition
-                                            .inMilliseconds /
-                                        1000.0,
-                                    highlightColor:
-                                        project.captionHighlight,
-                                    fontFamily: CaptionFonts.byId(
-                                      project.captionFontId,
-                                    ).family,
-                                    fontSizePx: style.fontSizePx *
-                                        StudioCaptionStyles.sizeScale(
-                                          project.captionSize,
-                                        ) *
-                                        (boxW / 360).clamp(0.6, 1.2),
-                                    showBackground:
-                                        project.captionBackground,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                  // v1.13.0 (G4): safe-area guides over the
-                  // preview frame — the Video Editor's
-                  // StageGridPainter reused as-is (thirds +
-                  // 90% action-safe + 80% title-safe), fitted to
-                  // the same centred 9:16 box the preview renders
-                  // into (the captions overlay's fit). Painted
-                  // ONLY here in the preview stack; the export
-                  // renders from the project/preset via ffmpeg
-                  // and never receives this flag.
-                  if (_nsShowGuides)
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final ar = project.aspectRatio;
-                            var boxH = constraints.maxHeight;
-                            if (boxH * ar > constraints.maxWidth) {
-                              boxH = constraints.maxWidth / ar;
-                            }
-                            final boxW = boxH * ar;
-                            return Center(
-                              child: SizedBox(
-                                key: const Key('nsSafeGuides'),
-                                width: boxW,
-                                height: boxH,
-                                child: const CustomPaint(
-                                  painter: StageGridPainter(),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                  // v1.13.0 (G4): the guides toggle — the Video
-                  // Editor's stage-corner pattern (grid_on /
-                  // grid_off, gold while on), top-right corner;
-                  // the top-left belongs to the PREVIEW chip.
-                  Positioned(
-                    top: 2,
-                    right: 2,
-                    child: IconButton(
-                      key: const Key('nsGuidesToggle'),
-                      tooltip: 'Grid / safe zones',
-                      icon: Icon(
-                        _nsShowGuides ? Icons.grid_on : Icons.grid_off,
-                        color: _nsShowGuides
-                            ? const Color(0xFFF5C542)
-                            : Colors.white54,
-                        size: 20,
-                      ),
-                      onPressed: () =>
-                          setState(() => _nsShowGuides = !_nsShowGuides),
-                    ),
-                  ),
-                  // Stage chips (display only, gesture-transparent):
-                  // the live-preview dot + the active template.
-                  Positioned(
-                    left: 10,
-                    top: 8,
-                    child: IgnorePointer(
-                      child: _stageChip('PREVIEW', goldDot: true),
-                    ),
-                  ),
-                  Positioned(
-                    left: 10,
-                    bottom: 8,
-                    child: IgnorePointer(
-                      child: _stageChip(templateLabel.toUpperCase()),
-                    ),
-                  ),
-                ],
+                  );
+                },
               ),
             ),
-          ),
-        ),
-        // P0-4 (Point #27 — the user's layout correction,
-        // amending Build 13's point #19 arrangement): the zone
-        // under the preview has ONE fixed height in EVERY state
-        // ([_lowerZoneHeight] — the panel host's own height), so
-        // the preview above it is the SAME BIG SIZE whether a
-        // tool is open or not, and the composed preview widget
-        // stays mounted + live while any panel is open. States:
-        //   - no tool: the timeline + summary inspector (the
-        //     timeline's home state);
-        //   - tool open: the timeline COLLAPSES AWAY and only
-        //     that tool's panel shows. It comes back only when
-        //     the user closes the tool (the panel's ✓, or
-        //     tapping the tool again) — never automatically.
-        // Point #42 (v1.28.0): the bottom slot itself swaps —
-        // with no tool open it is the main tool line; with a
-        // tool open the tool line HIDES COMPLETELY and the
-        // tool's own sub-bar ([_nsSubBar]: its section items +
-        // ✗/✓ back to the tool line) takes the same slot.
-        SizedBox(
-          key: const Key('makerLowerZone'),
-          height: _lowerZoneHeight,
-          child: _activeTool == null
-              ? SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _timelineZone(project),
-                      _summaryInspector(preset, project, templateLabel),
-                    ],
+            // P1-2 (tools-fix wave): the CAPTIONS layer of
+            // the composed preview. Before this, the caption
+            // style/position/size choices were invisible in
+            // the Maker — the fields were read only by the
+            // export's ASS builder, so the panel was blind.
+            // The overlay renders the active subtitle line
+            // with the SAME style values the export uses
+            // (the Caption Studio's exact argument pattern),
+            // positioned on the same centred 9:16 box the
+            // preview widgets render into.
+            Positioned.fill(
+              child: IgnorePointer(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final line = _activeCaptionLine(project);
+                    if (line == null) {
+                      return const SizedBox.shrink();
+                    }
+                    final ar = project.aspectRatio;
+                    var boxH = constraints.maxHeight;
+                    if (boxH * ar > constraints.maxWidth) {
+                      boxH = constraints.maxWidth / ar;
+                    }
+                    final boxW = boxH * ar;
+                    final style = StudioCaptionStyles.byId(
+                      project.captionStyleId,
+                    );
+                    return Center(
+                      child: SizedBox(
+                        key: const Key('makerCaptionOverlay'),
+                        width: boxW,
+                        height: boxH,
+                        child: Align(
+                          alignment: switch (project.captionPosition) {
+                            CaptionPosition.top => Alignment.topCenter,
+                            CaptionPosition.middle => Alignment.center,
+                            CaptionPosition.bottom => Alignment.bottomCenter,
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: StyledCaptionPreview(
+                              line: line,
+                              style: style,
+                              positionSec:
+                                  _transportPosition.inMilliseconds / 1000.0,
+                              highlightColor: project.captionHighlight,
+                              fontFamily: CaptionFonts.byId(
+                                project.captionFontId,
+                              ).family,
+                              fontSizePx:
+                                  style.fontSizePx *
+                                  StudioCaptionStyles.sizeScale(
+                                    project.captionSize,
+                                  ) *
+                                  (boxW / 360).clamp(0.6, 1.2),
+                              showBackground: project.captionBackground,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+            // v1.13.0 (G4): safe-area guides over the
+            // preview frame — the Video Editor's
+            // StageGridPainter reused as-is (thirds +
+            // 90% action-safe + 80% title-safe), fitted to
+            // the same centred 9:16 box the preview renders
+            // into (the captions overlay's fit). Painted
+            // ONLY here in the preview stack; the export
+            // renders from the project/preset via ffmpeg
+            // and never receives this flag.
+            if (_nsShowGuides)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final ar = project.aspectRatio;
+                      var boxH = constraints.maxHeight;
+                      if (boxH * ar > constraints.maxWidth) {
+                        boxH = constraints.maxWidth / ar;
+                      }
+                      final boxW = boxH * ar;
+                      return Center(
+                        child: SizedBox(
+                          key: const Key('nsSafeGuides'),
+                          width: boxW,
+                          height: boxH,
+                          child: const CustomPaint(painter: StageGridPainter()),
+                        ),
+                      );
+                    },
                   ),
-                )
-              : switch (_activeTool) {
-                  'template' => _templatePanel(preset, project),
-                  'media' => _mediaPanel(project),
-                  'elements' => _panelShell(
-                      'Elements',
-                      [_elementsPanel(project)],
+                ),
+              ),
+            // §11 Item C — the Fit button, next to the guides
+            // toggle (same corner, same pattern: gold while
+            // on). One tap fits the video to the screen
+            // (resets the media override + toggles contain);
+            // a second tap goes back to Fill.
+            Positioned(
+              top: 2,
+              right: 50,
+              child: IconButton(
+                key: const Key('nsFitVideoButton'),
+                tooltip: 'Fit video to screen',
+                icon: Icon(
+                  Icons.fit_screen,
+                  color: _mediaFitContain
+                      ? const Color(0xFFF5C542)
+                      : Colors.white54,
+                  size: 20,
+                ),
+                onPressed: _fitVideoToScreen,
+              ),
+            ),
+            // v1.13.0 (G4): the guides toggle — the Video
+            // Editor's stage-corner pattern (grid_on /
+            // grid_off, gold while on), top-right corner;
+            // the top-left belongs to the PREVIEW chip.
+            Positioned(
+              top: 2,
+              right: 2,
+              child: IconButton(
+                key: const Key('nsGuidesToggle'),
+                tooltip: 'Grid / safe zones',
+                icon: Icon(
+                  _nsShowGuides ? Icons.grid_on : Icons.grid_off,
+                  color: _nsShowGuides
+                      ? const Color(0xFFF5C542)
+                      : Colors.white54,
+                  size: 20,
+                ),
+                onPressed: () => setState(() => _nsShowGuides = !_nsShowGuides),
+              ),
+            ),
+            // Stage chips (display only, gesture-transparent):
+            // the live-preview dot + the active template.
+            Positioned(
+              left: 10,
+              top: 8,
+              child: IgnorePointer(child: _stageChip('PREVIEW', goldDot: true)),
+            ),
+            Positioned(
+              left: 10,
+              bottom: 8,
+              child: IgnorePointer(
+                child: _stageChip(templateLabel.toUpperCase()),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final lowerZoneChild = _activeTool == null
+        ? SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _timelineZone(project),
+                _summaryInspector(preset, project, templateLabel),
+              ],
+            ),
+          )
+        : switch (_activeTool) {
+            'template' => _templatePanel(preset, project),
+            'media' => _mediaPanel(project),
+            'elements' => _panelShell('Elements', _elementsPanel(project)),
+            'tehreer' => _tehreerPanel(project),
+            'ticker' => _tickerPanel(project),
+            'ribbons' => _ribbonsPanel(preset, project),
+            'logo' => _logoPanel(preset, project),
+            'reporter' => _reporterPanel(project),
+            'audio' => _audioPanel(project),
+            'voice' => _voicePanel(project),
+            'captions' => _captionsPanel(project),
+            'export' => _exportPanel(preset, project),
+            _ => const SizedBox.shrink(),
+          };
+
+    // §11 Item B — shrink-wrap the preview region to the fitted frame. The LayoutBuilder gives the body's real width/height; the fitted preview is width-bound in landscape (ar >= 1) and height-bound in portrait. When width-bound the card is fixed at fittedH + 12 (the Padding's 10 + 2) and the freed vertical space goes to the lower zone (Expanded), so the inspector/panel gets taller instead of black void. When height-bound the old Expanded path is kept byte-identical.
+    // Keyboard: capture viewInsets from THIS context (the State's, outside the Scaffold) — the Scaffold strips viewInsets from its body, so MediaQuery.of(context) inside the LayoutBuilder below always reads 0 and the Format row would show with the keyboard open (64 px overflow, v1.32.0 regression).
+    final keyboardOpen = MediaQuery.of(context).viewInsets.bottom > 0;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final ar = project.aspectRatio;
+        final previewW = constraints.maxWidth - 24;
+        // Conservative preview-region height: project bar 56 + tool/sub bar 76 + lower zone + format row (text-scale dependent, at most ~89 — the Format row is hidden while the keyboard is open). The fitted preview is width-bound only when it is shorter than even this smallest region, so the decision is safe at any text scale; ambiguous cases keep Expanded.
+        final regionH = constraints.maxHeight - 56 - 89 - _lowerZoneHeight - 76;
+        final fitted = fittedPreviewSize(previewW, regionH, ar);
+        final widthBound = ar >= 1 && fitted.height < regionH;
+        final cardH = fitted.height + 12;
+        return Column(
+          key: const Key('makerList'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _projectBar(preset, project, templateLabel),
+            // Portrait/landscape switch (audit 2026-11-29): the Maker
+            // used to be 9:16-only while the export screen offered
+            // 16:9, so landscape existed only at export and the user
+            // could not find it while making the video. The switch
+            // writes the project's aspect — canvas, ticker, ribbons,
+            // captions and guides all follow it — and the export
+            // screen starts from the same aspect.
+            //
+            // Keyboard fix (v1.32.0): the row is hidden while the
+            // keyboard is open. Its height is text-scale dependent
+            // (measured 56 px at 1.0x, 89 px at 1.3x as the labels
+            // wrap), so no fixed chrome allowance can cover it — and
+            // with it visible the Column overflowed by 33 px on the
+            // user's phone. While typing it is irrelevant anyway; it
+            // returns the moment the keyboard closes.
+            if (!keyboardOpen)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                child: Row(
+                  children: [
+                    const Text(
+                      'Format',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFFAEB4BD),
+                      ),
                     ),
-                  'tehreer' => _tehreerPanel(project),
-                  'ticker' => _tickerPanel(project),
-                  'ribbons' => _ribbonsPanel(preset, project),
-                  'logo' => _logoPanel(preset, project),
-                  'reporter' => _reporterPanel(project),
-                  'audio' => _audioPanel(project),
-                  'voice' => _voicePanel(project),
-                  'captions' => _captionsPanel(project),
-                  'export' => _exportPanel(preset, project),
-                  _ => const SizedBox.shrink(),
-                },
-        ),
-        Container(
-          decoration: const BoxDecoration(
-            color: TjProTheme.motionPanel,
-            border: Border(top: BorderSide(color: Color(0x14FFFFFF))),
-          ),
-          child: _activeTool == null ? _toolLine() : _nsSubBar(),
-        ),
-      ],
+                    const SizedBox(width: 8),
+                    // Expanded (fix 2026-11-29): without it the button
+                    // takes its intrinsic width and overflows the row by
+                    // ~155 px on a 393 px phone — the G4 tests caught it,
+                    // and a real phone clips the same way. showSelectedIcon
+                    // off: the check icon only eats segment width.
+                    Expanded(
+                      child: SegmentedButton<String>(
+                        key: const Key('makerAspectSelector'),
+                        showSelectedIcon: false,
+                        segments: const [
+                          ButtonSegment(
+                            value: '9:16',
+                            label: Text('9:16 Reel'),
+                          ),
+                          ButtonSegment(
+                            value: '16:9',
+                            label: Text('16:9 Landscape'),
+                          ),
+                        ],
+                        selected: {project.aspect},
+                        onSelectionChanged: (s) => _setMakerAspect(s.first),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (widthBound)
+              SizedBox(
+                key: const Key('makerPreviewSlot'),
+                height: cardH,
+                child: previewCard,
+              )
+            else
+              Expanded(key: const Key('makerPreviewSlot'), child: previewCard),
+            if (widthBound)
+              Expanded(key: const Key('makerLowerZone'), child: lowerZoneChild)
+            else
+              SizedBox(
+                key: const Key('makerLowerZone'),
+                height: _lowerZoneHeight,
+                child: lowerZoneChild,
+              ),
+            Container(
+              decoration: const BoxDecoration(
+                color: TjProTheme.motionPanel,
+                border: Border(top: BorderSide(color: Color(0x14FFFFFF))),
+              ),
+              child: _activeTool == null ? _toolLine() : _nsSubBar(),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -4871,22 +5152,37 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ),
         ),
       ],
-      const SizedBox(height: 16),
-      const _NsSection('studio', 'Studio', Icons.tune),
+      // §10 Item A (P0): the Studio section was ~1,150 px of
+      // scrolling — each subsection is now its own drill-down
+      // section in the sub-bar, so every leaf fits the
+      // viewport without scrolling.
+      const _NsSection('preset', 'Preset', Icons.account_circle_outlined),
       _studioPresetSection(preset),
-      const SizedBox(height: 16),
+      const _NsSection('font', 'Font', Icons.font_download_outlined),
       _studioFontSection(),
-      const SizedBox(height: 16),
+      const _NsSection('lowerthird', 'Lower third', Icons.subtitles_outlined),
       _studioLowerThirdSection(preset),
-      const SizedBox(height: 16),
+      const _NsSection('category', 'Category', Icons.label_outlined),
       _studioCategorySection(preset),
-      const SizedBox(height: 16),
+      const _NsSection('interview', 'Interview', Icons.person_outline),
       _studioInterviewSection(preset),
-      const SizedBox(height: 16),
+      const _NsSection('pip', 'PIP', Icons.picture_in_picture_alt_outlined),
       _studioPipSection(preset),
-      const SizedBox(height: 16),
+      // §10 Item A: the video pick row made the PIP leaf
+      // ~186 px — it is its own section now (only while PIP
+      // is on; the section drops out when PIP is off).
+      if (preset.pipEnabled)
+        const _NsSection('pipvideo', 'PIP video', Icons.video_library_outlined),
+      if (preset.pipEnabled) _studioPipVideoSection(preset),
+      const _NsSection('chroma', 'Chroma', Icons.color_lens_outlined),
       _studioChromaSection(preset),
-      const SizedBox(height: 16),
+      // §10 Item A: sensitivity + the cost note made the
+      // Chroma leaf ~257 px — its own section now (only while
+      // Chroma is on).
+      if (preset.chromaEnabled)
+        const _NsSection('sensitivity', 'Sensitivity', Icons.tune),
+      if (preset.chromaEnabled) _studioChromaSensitivitySection(preset),
+      const _NsSection('intro', 'Intro/Outro', Icons.movie_outlined),
       _studioIntroOutroSection(preset),
     ]);
   }
@@ -4901,10 +5197,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   }
 
   Widget _studioSectionTitle(String title) {
-    return Text(
-      title,
-      style: const TextStyle(fontWeight: FontWeight.bold),
-    );
+    return Text(title, style: const TextStyle(fontWeight: FontWeight.bold));
   }
 
   /// Channel preset selection (preset management): one chip per
@@ -4939,8 +5232,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ),
         const SizedBox(height: 4),
         const Text(
-          'To create or delete a preset: Templates above '
-          'Library card se.',
+          'Preset banao / delete karo: Templates > Library card.',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(color: Colors.grey, fontSize: 12),
         ),
       ],
@@ -4990,30 +5284,42 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             Switch(
               key: const Key('studioLowerThirdSwitch'),
               value: preset.showLowerThird,
-              onChanged: (v) =>
-                  _updatePreset(() => preset.showLowerThird = v),
+              onChanged: (v) => _updatePreset(() => preset.showLowerThird = v),
             ),
           ],
         ),
-        TextField(
-          key: const Key('studioLowerTitleField'),
-          controller: _ltTitleController,
-          decoration: const InputDecoration(
-            labelText: 'Title (naam / ohda)',
-            border: OutlineInputBorder(),
-          ),
-          onChanged: (v) => _updatePreset(() => preset.lowerThirdTitle = v),
-        ),
-        const SizedBox(height: 8),
-        TextField(
-          key: const Key('studioLowerSubtitleField'),
-          controller: _ltSubtitleController,
-          decoration: const InputDecoration(
-            labelText: 'Subtitle (city / detail)',
-            border: OutlineInputBorder(),
-          ),
-          onChanged: (v) =>
-              _updatePreset(() => preset.lowerThirdSubtitle = v),
+        // §10 Item A: Title + Subtitle side by side — the two
+        // stacked fields were the tall leaf (~222 px).
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const Key('studioLowerTitleField'),
+                controller: _ltTitleController,
+                decoration: const InputDecoration(
+                  labelText: 'Title (naam / ohda)',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onChanged: (v) =>
+                    _updatePreset(() => preset.lowerThirdTitle = v),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                key: const Key('studioLowerSubtitleField'),
+                controller: _ltSubtitleController,
+                decoration: const InputDecoration(
+                  labelText: 'Subtitle (city / detail)',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onChanged: (v) =>
+                    _updatePreset(() => preset.lowerThirdSubtitle = v),
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 6),
         Row(
@@ -5044,6 +5350,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           decoration: const InputDecoration(
             hintText: 'POLITICS',
             border: OutlineInputBorder(),
+            isDense: true,
           ),
           onChanged: (v) => _updatePreset(() => preset.categoryLabel = v),
         ),
@@ -5067,25 +5374,37 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             ),
           ],
         ),
-        TextField(
-          key: const Key('studioInterviewNameField'),
-          controller: _interviewNameController,
-          decoration: const InputDecoration(
-            labelText: 'Mehman ka naam',
-            border: OutlineInputBorder(),
-          ),
-          onChanged: (v) => _updatePreset(() => preset.interviewName = v),
-        ),
-        const SizedBox(height: 8),
-        TextField(
-          key: const Key('studioInterviewDesigField'),
-          controller: _interviewDesigController,
-          decoration: const InputDecoration(
-            labelText: 'Ohda (designation)',
-            border: OutlineInputBorder(),
-          ),
-          onChanged: (v) =>
-              _updatePreset(() => preset.interviewDesignation = v),
+        // §10 Item A: name + designation side by side — the two
+        // stacked fields were the tall leaf (~168 px).
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const Key('studioInterviewNameField'),
+                controller: _interviewNameController,
+                decoration: const InputDecoration(
+                  labelText: 'Mehman ka naam',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onChanged: (v) => _updatePreset(() => preset.interviewName = v),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                key: const Key('studioInterviewDesigField'),
+                controller: _interviewDesigController,
+                decoration: const InputDecoration(
+                  labelText: 'Ohda (designation)',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onChanged: (v) =>
+                    _updatePreset(() => preset.interviewDesignation = v),
+              ),
+            ),
+          ],
         ),
       ],
     );
@@ -5098,9 +5417,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       children: [
         Row(
           children: [
-            Expanded(
-              child: _studioSectionTitle('Picture in Picture (PIP)'),
-            ),
+            Expanded(child: _studioSectionTitle('Picture in Picture (PIP)')),
             Switch(
               key: const Key('studioPipSwitch'),
               value: preset.pipEnabled,
@@ -5116,9 +5433,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 for (final id in ChannelPreset.pipPositionIds) ...[
                   ChoiceChip(
                     key: Key('studioPipPos-$id'),
-                    label: Text(
-                      ChannelPreset.pipPositionLabels[id] ?? id,
-                    ),
+                    label: Text(ChannelPreset.pipPositionLabels[id] ?? id),
                     selected: preset.pipPosition == id,
                     onSelected: (_) =>
                         _updatePreset(() => preset.pipPosition = id),
@@ -5138,57 +5453,58 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                   value: preset.pipScale,
                   min: 0.15,
                   max: 0.5,
-                  onChanged: (v) =>
-                      _updatePreset(() => preset.pipScale = v),
+                  onChanged: (v) => _updatePreset(() => preset.pipScale = v),
                 ),
               ),
               Text('${(preset.pipScale * 100).toInt()}%'),
             ],
           ),
-          // P0-3 (tools-fix wave): the PIP VIDEO SOURCE. Before
-          // this, the section had enable/position/scale but no
-          // way to choose which video goes in the inset — the
-          // switch could never show anything in the export. The
-          // pick lives on the PROJECT (it is this story's inset),
-          // and ReelExportService composites it at the preset's
-          // position/scale.
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _project?.pipVideoPath == null
-                      ? 'PIP video: none chosen — PIP will not come '
-                          'will not come'
-                      : 'PIP video: '
-                          '${p.basename(_project!.pipVideoPath!)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.grey,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton(
-                key: const Key('studioPipPickButton'),
-                onPressed: _pickPipVideo,
-                child: const Text('Choose a video'),
-              ),
-              if (_project?.pipVideoPath != null)
-                IconButton(
-                  key: const Key('studioPipRemoveButton'),
-                  icon: const Icon(Icons.clear, size: 18),
-                  tooltip: 'Remove PIP video',
-                  onPressed: () {
-                    setState(() => _project?.pipVideoPath = null);
-                    _scheduleSave();
-                  },
-                ),
-            ],
-          ),
         ],
+      ],
+    );
+  }
+
+  /// §10 Item A: the PIP VIDEO SOURCE, its own section — the
+  /// pick row made the PIP leaf ~186 px. The pick lives on the
+  /// PROJECT (it is this story's inset), and
+  /// ReelExportService composites it at the preset's
+  /// position/scale.
+  Widget _studioPipVideoSection(ChannelPreset preset) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                _project?.pipVideoPath == null
+                    ? 'PIP video: none chosen — PIP will not come '
+                          'will not come'
+                    : 'PIP video: '
+                          '${p.basename(_project!.pipVideoPath!)}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.grey, fontSize: 12),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              key: const Key('studioPipPickButton'),
+              onPressed: _pickPipVideo,
+              child: const Text('Choose a video'),
+            ),
+            if (_project?.pipVideoPath != null)
+              IconButton(
+                key: const Key('studioPipRemoveButton'),
+                icon: const Icon(Icons.clear, size: 18),
+                tooltip: 'Remove PIP video',
+                onPressed: () {
+                  setState(() => _project?.pipVideoPath = null);
+                  _scheduleSave();
+                },
+              ),
+          ],
+        ),
       ],
     );
   }
@@ -5217,8 +5533,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             Switch(
               key: const Key('studioChromaSwitch'),
               value: preset.chromaEnabled,
-              onChanged: (v) =>
-                  _updatePreset(() => preset.chromaEnabled = v),
+              onChanged: (v) => _updatePreset(() => preset.chromaEnabled = v),
             ),
           ],
         ),
@@ -5237,8 +5552,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                     key: Key('studioChromaBg-${kind.id}'),
                     label: Text(kind.label),
                     selected: preset.chromaBackground == kind,
-                    onSelected: (_) =>
-                        unawaited(_pickChromaBackground(kind)),
+                    onSelected: (_) => unawaited(_pickChromaBackground(kind)),
                   ),
                   const SizedBox(width: 8),
                 ],
@@ -5254,30 +5568,40 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 style: const TextStyle(color: Colors.grey, fontSize: 12),
               ),
             ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              const Text('Sensitivity'),
-              Expanded(
-                child: Slider(
-                  key: const Key('studioChromaSensitivitySlider'),
-                  value: preset.chromaSensitivity,
-                  min: 0.05,
-                  max: 1.0,
-                  onChanged: (v) =>
-                      _updatePreset(() => preset.chromaSensitivity = v),
-                ),
-              ),
-              Text(preset.chromaSensitivity.toStringAsFixed(2)),
-            ],
-          ),
-          const Text(
-            'The visual chroma effect applies in the reel export — '
-            'a chroma key export costs 50 coins '
-            '(resolution ke ilawa).',
-            style: TextStyle(color: Colors.grey, fontSize: 12),
-          ),
         ],
+      ],
+    );
+  }
+
+  /// §10 Item A: Chroma sensitivity + the cost note, its own
+  /// section — they made the Chroma leaf ~257 px.
+  Widget _studioChromaSensitivitySection(ChannelPreset preset) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Text('Sensitivity'),
+            Expanded(
+              child: Slider(
+                key: const Key('studioChromaSensitivitySlider'),
+                value: preset.chromaSensitivity,
+                min: 0.05,
+                max: 1.0,
+                onChanged: (v) =>
+                    _updatePreset(() => preset.chromaSensitivity = v),
+              ),
+            ),
+            Text(preset.chromaSensitivity.toStringAsFixed(2)),
+          ],
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'The visual chroma effect applies in the reel export — '
+          'a chroma key export costs 50 coins '
+          '(resolution ke ilawa).',
+          style: TextStyle(color: Colors.grey, fontSize: 12),
+        ),
       ],
     );
   }
@@ -5346,15 +5670,43 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           setState(() {
             project.setClipPaths(next);
             if (_selectedClipIndex >= project.clipPaths.length) {
-              _selectedClipIndex =
-                  project.clipPaths.isEmpty ? 0 : project.clipPaths.length - 1;
+              _selectedClipIndex = project.clipPaths.isEmpty
+                  ? 0
+                  : project.clipPaths.length - 1;
             }
           });
           _scheduleSave();
           unawaited(_probeClips());
         },
       ),
-      _clipEditSection(project),
+      // §10 Item A (P3): the trim/split editor is its own
+      // section — the list + the editor together scrolled. The
+      // section only exists while there is a clip to trim
+      // (otherwise the sub-bar would offer an empty page).
+      if (project.clipPaths.isNotEmpty) ...[
+        const _NsSection('trim', 'Trim', Icons.content_cut_outlined),
+        _clipEditSection(project),
+        // The Split/Reset actions are their own section, and
+        // only while the selected clip is a probed video — a
+        // photo or an unprobed clip has no split to offer.
+        if (_nsClipHasSplit(project)) ...[
+          const _NsSection('split', 'Split', Icons.call_split),
+          _clipSplitSection(project),
+        ],
+      ],
+      // §11 Item C — secondary home for "Fit video to screen"
+      // (same handler as the preview's corner button): resets
+      // the media override and toggles whole-clip fit. Its own
+      // section so the Clips section stays in budget.
+      const _NsSection('fit', 'Fit', Icons.fit_screen),
+      OutlinedButton.icon(
+        key: const Key('mediaFitToScreenButton'),
+        onPressed: _fitVideoToScreen,
+        icon: const Icon(Icons.fit_screen, size: 17),
+        label: Text(
+          _mediaFitContain ? 'Fill the frame' : 'Fit to screen',
+        ),
+      ),
       const _NsSection('effect', 'Effect', Icons.auto_fix_high),
       const SizedBox(height: 16),
       const Text(
@@ -5383,6 +5735,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// for the SAME file with the adjoining range — no media is
   /// copied or re-encoded. Both write through the project's
   /// parallel clipTrims list and autosave.
+  ///
+  /// §10 Item A (P3): this is the 'Trim' leaf — the chip rail +
+  /// filename + Start/End sliders only. The Split/Reset actions
+  /// live in [_clipSplitSection] (their own 'Split' section):
+  /// sliders + buttons together were 229 px and scrolled.
   Widget _clipEditSection(NewsProject project) {
     if (project.clipPaths.isEmpty) return const SizedBox.shrink();
     final i = _selectedClipIndex.clamp(0, project.clipPaths.length - 1);
@@ -5390,16 +5747,12 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     final isPhoto = isPhotoMediaPath(path);
     final fileDur = _clipDurations[path];
     final trim = project.trimAt(i);
-    final effDur = fileDur == null ? null : trim.effectiveDuration(fileDur);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SizedBox(height: 16),
-        const Text(
-          'Clip edit — Trim / Split',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 6),
+        // §10 Item A: no title here — the 'Trim' section label
+        // says it, and the title + gap cost 42 px the section
+        // does not have.
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
@@ -5409,8 +5762,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                   key: Key('nsClipChip-$c'),
                   label: Text('Clip ${c + 1}'),
                   selected: c == i,
-                  onSelected: (_) =>
-                      setState(() => _selectedClipIndex = c),
+                  onSelected: (_) => setState(() => _selectedClipIndex = c),
                 ),
                 const SizedBox(width: 6),
               ],
@@ -5452,11 +5804,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                     if (end != null && start > end - 0.2) {
                       start = end - 0.2;
                     }
-                    _setNsClipTrim(
-                      project,
-                      i,
-                      trim.copyWith(startSec: start),
-                    );
+                    _setNsClipTrim(project, i, trim.copyWith(startSec: start));
                   },
                 ),
               ),
@@ -5469,8 +5817,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               Expanded(
                 child: Slider(
                   key: const Key('nsClipTrimEndSlider'),
-                  value: (trim.endSec ?? fileDur)
-                      .clamp(trim.startSec + 0.2, fileDur),
+                  value: (trim.endSec ?? fileDur).clamp(
+                    trim.startSec + 0.2,
+                    fileDur,
+                  ),
                   min: 0.2,
                   max: fileDur,
                   onChanged: (v) {
@@ -5491,44 +5841,69 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               Text(_fmtDur(trim.endSec ?? fileDur)),
             ],
           ),
-          Text(
-            'Used portion: ${_fmtDur(trim.startSec)} — '
-            '${_fmtDur(trim.endSec ?? fileDur)} '
-            '(${_fmtDur(effDur ?? 0)} lamba)',
-            style: const TextStyle(color: Colors.grey, fontSize: 12),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              FilledButton.icon(
-                key: const Key('nsClipSplitButton'),
-                onPressed: () => _splitNsClip(project, i),
-                icon: const Icon(Icons.call_split, size: 18),
-                label: const Text('Split'),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton(
-                key: const Key('nsClipTrimResetButton'),
-                onPressed: () {
-                  _setNsClipTrim(project, i, ClipTrim.full);
-                  setState(
-                    () => _clipEditStatus = 'Trim reset — poora clip '
-                        'will be used.',
-                  );
-                },
-                child: const Text('Trim reset'),
-              ),
-            ],
-          ),
         ],
+      ],
+    );
+  }
+
+  /// Whether the selected clip offers Split/Reset — a video
+  /// whose duration is probed. The 'Split' section only exists
+  /// then (a photo or an unprobed clip has no split to offer).
+  bool _nsClipHasSplit(NewsProject project) {
+    if (project.clipPaths.isEmpty) return false;
+    final i = _selectedClipIndex.clamp(0, project.clipPaths.length - 1);
+    final path = project.clipPaths[i];
+    if (isPhotoMediaPath(path)) return false;
+    return _clipDurations[path] != null;
+  }
+
+  /// Split/Reset for the SELECTED clip + the used-portion line
+  /// and the status message. Only rendered when
+  /// [_nsClipHasSplit] — see [_clipEditSection].
+  Widget _clipSplitSection(NewsProject project) {
+    if (!_nsClipHasSplit(project)) return const SizedBox.shrink();
+    final i = _selectedClipIndex.clamp(0, project.clipPaths.length - 1);
+    final fileDur = _clipDurations[project.clipPaths[i]]!;
+    final trim = project.trimAt(i);
+    final effDur = trim.effectiveDuration(fileDur);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Used portion: ${_fmtDur(trim.startSec)} — '
+          '${_fmtDur(trim.endSec ?? fileDur)} '
+          '(${_fmtDur(effDur)} lamba)',
+          style: const TextStyle(color: Colors.grey, fontSize: 12),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            FilledButton.icon(
+              key: const Key('nsClipSplitButton'),
+              onPressed: () => _splitNsClip(project, i),
+              icon: const Icon(Icons.call_split, size: 18),
+              label: const Text('Split'),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              key: const Key('nsClipTrimResetButton'),
+              onPressed: () {
+                _setNsClipTrim(project, i, ClipTrim.full);
+                setState(
+                  () => _clipEditStatus =
+                      'Trim reset — poora clip '
+                      'will be used.',
+                );
+              },
+              child: const Text('Trim reset'),
+            ),
+          ],
+        ),
         if (_clipEditStatus.isNotEmpty) ...[
           const SizedBox(height: 6),
           Text(
             _clipEditStatus,
-            style: const TextStyle(
-              color: Color(0xFFFFC800),
-              fontSize: 12,
-            ),
+            style: const TextStyle(color: Color(0xFFFFC800), fontSize: 12),
           ),
         ],
       ],
@@ -5556,7 +5931,12 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// nothing honest to clamp against, so the handles do nothing
   /// (the Media panel's sliders need it too).
   void _nsDragTrim(
-      NewsProject project, int i, bool leftEdge, double dxPx, double pps) {
+    NewsProject project,
+    int i,
+    bool leftEdge,
+    double dxPx,
+    double pps,
+  ) {
     if (pps <= 0) return;
     final fileDur = _clipDurations[project.clipPaths[i]];
     if (fileDur == null) return;
@@ -5584,16 +5964,20 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// setClipPaths: its occurrence matching would mis-attach the
   /// trims of split halves (same path, different trims).
   void _nsReorderMove(
-      NewsProject project, LongPressMoveUpdateDetails d, double pps) {
+    NewsProject project,
+    LongPressMoveUpdateDetails d,
+    double pps,
+  ) {
     final cur = _nsDragIndex;
     if (cur == null || pps <= 0) return;
     final starts = _nsClipStarts(project);
     if (cur >= starts.length || starts.isEmpty) return;
     final effs = [
       for (var j = 0; j < project.clipPaths.length; j++)
-        _entryDurationSec(project, j) ?? 3.0
+        _entryDurationSec(project, j) ?? 3.0,
     ];
-    final centre = _nsDragRefStartSec +
+    final centre =
+        _nsDragRefStartSec +
         (d.globalPosition.dx - _nsDragRefGlobalX) / pps +
         effs[cur] / 2;
     var target = cur;
@@ -5649,7 +6033,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     final fileDur = _clipDurations[project.clipPaths[i]];
     if (fileDur == null) {
       setState(
-        () => _clipEditStatus = 'The clip\'s duration is not known '
+        () => _clipEditStatus =
+            'The clip\'s duration is not known '
             'no — the split could not happen. Wait a moment and again '
             'try again.',
       );
@@ -5659,7 +6044,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     final effDur = trim.effectiveDuration(fileDur);
     if (effDur < 0.3) {
       setState(
-        () => _clipEditStatus = 'The clip\'s used portion is very '
+        () => _clipEditStatus =
+            'The clip\'s used portion is very '
             'is small (${_fmtDur(effDur)}) — the split cannot '
             'happen.',
       );
@@ -5689,7 +6075,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       _clipEditStatus = atPlayhead
           ? 'Split done — cut at the playhead, 2 clips created.'
           : 'Split done — the playhead was not inside this clip, '
-              'so it was cut from the middle (midpoint).';
+                'so it was cut from the middle (midpoint).';
     });
     _scheduleSave();
   }
@@ -5698,8 +6084,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// headline Text Style (#52).
   Widget _tehreerPanel(NewsProject project) {
     final tehreer = _tehreerController.text;
-    final langLabel =
-        GeminiVoiceService.detectLang(tehreer) == 'ur' ? 'Urdu' : 'English';
+    final langLabel = GeminiVoiceService.detectLang(tehreer) == 'ur'
+        ? 'Urdu'
+        : 'English';
     return _panelShell('Tehreer', [
       const _NsSection('write', 'Write', Icons.edit_note),
       Align(
@@ -5713,8 +6100,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       TextField(
         key: const Key('tehreerField'),
         controller: _tehreerController,
-        maxLines: 5,
-        minLines: 5,
+        maxLines: 4,
+        minLines: 4,
         textAlign: TextAlign.right,
         textDirection: TextDirection.rtl,
         decoration: const InputDecoration(
@@ -5726,7 +6113,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         onChanged: (_) => _textFieldChanged(),
       ),
       const _NsSection('style', 'Style', Icons.style),
-      const SizedBox(height: 14),
+      const SizedBox(height: 8),
       const Text(
         'Headline font',
         style: TextStyle(fontWeight: FontWeight.bold),
@@ -5740,7 +6127,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           _scheduleSave();
         },
       ),
-      const SizedBox(height: 14),
+      const SizedBox(height: 8),
       const Text(
         'Headline Text Style (Library)',
         style: TextStyle(fontWeight: FontWeight.bold),
@@ -5770,11 +6157,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// does not do.)
   Widget _tickerPanel(NewsProject project) {
     return _panelShell('Ticker', [
-      const _NsSection('text', 'Text', Icons.short_text),
-      const Text(
-        'Urdu ticker',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
+      // §10 Item A (P3): Text is three leaves now — Urdu /
+      // English / side label. Together they were 308 px and the
+      // 3rd field sat below the scroll.
+      const _NsSection('urdu', 'Urdu', Icons.short_text),
+      const Text('Urdu ticker', style: TextStyle(fontWeight: FontWeight.bold)),
       const SizedBox(height: 6),
       Row(
         children: [
@@ -5801,7 +6188,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ),
         ],
       ),
-      const SizedBox(height: 14),
+      const _NsSection('english', 'English', Icons.text_fields),
       const Text(
         'English ticker',
         style: TextStyle(fontWeight: FontWeight.bold),
@@ -5832,7 +6219,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ),
         ],
       ),
-      const SizedBox(height: 14),
+      const _NsSection('label', 'Label', Icons.label_outlined),
       const Text(
         'Side label (chip) — dono tickers',
         style: TextStyle(fontWeight: FontWeight.bold),
@@ -5852,12 +6239,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           _textFieldChanged();
         },
       ),
-      const SizedBox(height: 14),
+      // Style is two leaves: direction + font, then the Library
+      // text style. Together (with their wrapping titles) they
+      // were 259 px.
       const _NsSection('style', 'Style', Icons.style),
-      const Text(
-        'Ticker direction',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
+      const Text('Direction', style: TextStyle(fontWeight: FontWeight.bold)),
       const SizedBox(height: 6),
       SingleChildScrollView(
         scrollDirection: Axis.horizontal,
@@ -5895,11 +6281,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ],
         ),
       ),
-      const SizedBox(height: 14),
-      const Text(
-        'Ticker font — dono tickers',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
+      const SizedBox(height: 8),
+      const Text('Font', style: TextStyle(fontWeight: FontWeight.bold)),
       const SizedBox(height: 6),
       NewsFontPicker(
         selectedId: project.tickerFontId,
@@ -5909,11 +6292,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           _scheduleSave();
         },
       ),
-      const SizedBox(height: 14),
-      const Text(
-        'Ticker Text Style (Library)',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
+      const _NsSection('textstyle', 'Text style', Icons.text_fields),
+      const Text('Text style', style: TextStyle(fontWeight: FontWeight.bold)),
       const SizedBox(height: 6),
       _libraryPicker(
         keyPrefix: 'tickerStylePick',
@@ -5926,20 +6306,17 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         emptyNote: 'No Library text style yet.',
       ),
       // Build 13 (point #19): the ticker's motion + geometry
-      // controls, in this same linear panel — project-level
-      // SPEED (new: it did not exist before), LOOP on/off, the
-      // text SIZE + POSITION (the ticker element's override —
-      // the same one the parity export consumes). (Point #44a,
-      // v1.28.0: the bottom band's COLOUR swatches that also
-      // lived here were the ONE true duplicate — they wrote the
-      // same preset.englishRibbon.color as the Ribbons panel's
-      // Bottom ribbon editor, which remains their single home.)
+      // controls — project-level SPEED (new: it did not exist
+      // before), LOOP on/off, the text SIZE + POSITION (the ticker
+      // element's override — the same one the parity export
+      // consumes). (Point #44a, v1.28.0: the bottom band's COLOUR
+      // swatches that also lived here were the ONE true duplicate
+      // — they wrote the same preset.englishRibbon.color as the
+      // Ribbons panel's Bottom ribbon editor, which remains their
+      // single home.) §10 Item A (P3): Motion is two leaves —
+      // speed + loop, then size/position (the 3 sliders alone
+      // are ~170 px with their labels).
       const _NsSection('motion', 'Motion', Icons.speed),
-      const SizedBox(height: 14),
-      const Text(
-        'Ticker speed',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
       _elementSlider(
         label: 'Speed (${project.tickerSpeed.toStringAsFixed(2)}x)',
         value: project.tickerSpeed,
@@ -5950,20 +6327,38 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           _scheduleSave();
         },
       ),
-      SwitchListTile(
-        key: const Key('tickerLoopSwitch'),
-        title: const Text('Ticker loop (keeps rotating continuously)'),
-        subtitle: const Text('Off = the ticker plays once and stops'),
-        value: project.tickerLoop,
-        onChanged: (v) {
-          setState(() => project.tickerLoop = v);
-          _scheduleSave();
-        },
+      const SizedBox(height: 8),
+      // The loop was a SwitchListTile with a wrapping title +
+      // subtitle — 196 px on its own. A compact row (title +
+      // one-line note + Switch, same key) says the same in 48 px.
+      Row(
+        children: [
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Ticker loop',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                Text(
+                  'Off = plays once and stops',
+                  style: TextStyle(color: Colors.grey, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            key: const Key('tickerLoopSwitch'),
+            value: project.tickerLoop,
+            onChanged: (v) {
+              setState(() => project.tickerLoop = v);
+              _scheduleSave();
+            },
+          ),
+        ],
       ),
-      const Text(
-        'Ticker size / position',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
+      const _NsSection('size', 'Size', Icons.height),
       _elementSlider(
         label: 'Text size',
         value: _elementOv(project, NewsElement.tickerText).scale,
@@ -6002,17 +6397,17 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// geometry multiplies into the band heights (preview AND
   /// export) — plus the shared Ribbons sheet (designs/colours).
   Widget _ribbonsPanel(ChannelPreset preset, NewsProject project) {
-    final isFinal3 = preset.finalIs3Ribbon &&
-        project.templateKind == 'nigraanFinal';
+    final isFinal3 =
+        preset.finalIs3Ribbon && project.templateKind == 'nigraanFinal';
     final bands = isFinal3
         ? const [
-            (NewsElement.topRibbon, 'Top ribbon (yellow)'),
-            (NewsElement.middleRibbon, 'Middle ribbon (red)'),
-            (NewsElement.bottomRibbon, 'Bottom ribbon (ticker)'),
+            (NewsElement.topRibbon, 'Top'),
+            (NewsElement.middleRibbon, 'Middle'),
+            (NewsElement.bottomRibbon, 'Bottom'),
           ]
         : const [
-            (NewsElement.middleRibbon, 'Urdu ribbon'),
-            (NewsElement.bottomRibbon, 'English ribbon'),
+            (NewsElement.middleRibbon, 'Urdu'),
+            (NewsElement.bottomRibbon, 'English'),
           ];
     return _panelShell('Ribbons', [
       const _NsSection('designs', 'Designs', Icons.view_agenda_outlined),
@@ -6053,16 +6448,13 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       // PRESET (new projects inherit them). The project's own
       // ticker texts stay in the Ticker panel — project values,
       // a different thing, each in its single home.
-      const SizedBox(height: 16),
-      const _NsSection('bands', 'Bands', Icons.edit_note),
-      _studioSectionTitle('Channel ribbons (preset)'),
-      const SizedBox(height: 4),
-      const Text(
-        'Channel ke default ribbons — naye projects inhi se '
-        'are created.',
-        style: TextStyle(color: Colors.grey, fontSize: 12),
-      ),
-      const SizedBox(height: 8),
+      // §10 Item A (P1): the three full editors were ~1,050 px
+      // in one 'Bands' section. Each ribbon is now TWO
+      // sections — the editor (on/off, text, colour) and its
+      // style (speed, size, direction) — because even one
+      // compacted full editor (~220 px) cannot fit the 160 px
+      // viewport. All keys and controllers are unchanged.
+      const _NsSection('top', 'Top', Icons.edit_note),
       _presetRibbonEditor(
         keyId: 'top',
         title: 'Top ribbon',
@@ -6070,6 +6462,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ribbon: preset.topRibbon,
         controller: _presetTopTextController,
       ),
+      const _NsSection('top-style', 'Top style', Icons.tune),
+      _presetRibbonStyleEditor(keyId: 'top', ribbon: preset.topRibbon),
+      const _NsSection('urdu', 'Urdu', Icons.edit_note),
       _presetRibbonEditor(
         keyId: 'urdu',
         title: 'Middle ribbon (Urdu)',
@@ -6077,6 +6472,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ribbon: preset.urduRibbon,
         controller: _presetUrduTextController,
       ),
+      const _NsSection('urdu-style', 'Urdu style', Icons.tune),
+      _presetRibbonStyleEditor(keyId: 'urdu', ribbon: preset.urduRibbon),
+      const _NsSection('english', 'English', Icons.edit_note),
       _presetRibbonEditor(
         keyId: 'english',
         title: 'Bottom ribbon (English)',
@@ -6084,6 +6482,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ribbon: preset.englishRibbon,
         controller: _presetEnglishTextController,
       ),
+      const _NsSection('english-style', 'English style', Icons.tune),
+      _presetRibbonStyleEditor(keyId: 'english', ribbon: preset.englishRibbon),
     ]);
   }
 
@@ -6100,11 +6500,14 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     0xFF000000,
   ];
 
-  /// ONE preset ribbon's full editor (Build 5 absorption of the
-  /// retired screen's ribbon card, minus its collapse header —
-  /// the panel itself scrolls): on/off, text, colour swatches,
-  /// speed, direction, font size. Every change writes the preset
-  /// and persists it.
+  /// ONE preset ribbon's editor (Build 5 absorption of the
+  /// retired screen's ribbon card, minus its collapse header):
+  /// on/off, text, colour swatches. Speed, direction and font
+  /// size live in [_presetRibbonStyleEditor] — §10 Item A: one
+  /// full editor (~220 px compacted) cannot fit the 160 px
+  /// viewport, so the editor is split across two sections.
+  /// Every change writes the preset and persists it. All keys
+  /// and controllers are unchanged.
   Widget _presetRibbonEditor({
     required String keyId,
     required String title,
@@ -6112,154 +6515,178 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     required RibbonConfig ribbon,
     required TextEditingController controller,
   }) {
-    final hex = '#${ribbon.color.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}';
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 14,
-                height: 14,
-                decoration: BoxDecoration(
-                  color: Color(ribbon.color),
-                  borderRadius: BorderRadius.circular(4),
-                ),
+    final hex =
+        '#${ribbon.color.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 14,
+              height: 14,
+              decoration: BoxDecoration(
+                color: Color(ribbon.color),
+                borderRadius: BorderRadius.circular(4),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '$title • $kindLabel',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              Switch(
-                key: Key('ribbonEnabled-$keyId'),
-                value: ribbon.enabled,
-                onChanged: (v) => _updatePreset(() => ribbon.enabled = v),
-              ),
-            ],
-          ),
-          TextField(
-            key: Key('ribbonText-$keyId'),
-            controller: controller,
-            decoration: const InputDecoration(
-              labelText: 'Text',
-              border: OutlineInputBorder(),
             ),
-            onChanged: (v) => _updatePreset(() => ribbon.text = v),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '$title • $kindLabel',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            Switch(
+              key: Key('ribbonEnabled-$keyId'),
+              value: ribbon.enabled,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onChanged: (v) => _updatePreset(() => ribbon.enabled = v),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          key: Key('ribbonText-$keyId'),
+          controller: controller,
+          decoration: const InputDecoration(
+            labelText: 'Text',
+            border: OutlineInputBorder(),
+            isDense: true,
           ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              const Text('Color'),
-              const SizedBox(width: 10),
-              Text(hex, style: const TextStyle(color: Colors.grey)),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: _ribbonSwatches.map((c) {
-              final selected = ribbon.color == c;
-              return InkWell(
-                key: Key('swatch-$keyId-$c'),
-                onTap: () => _updatePreset(() => ribbon.color = c),
+          onChanged: (v) => _updatePreset(() => ribbon.text = v),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            const Text('Color'),
+            const SizedBox(width: 10),
+            Text(hex, style: const TextStyle(color: Colors.grey)),
+          ],
+        ),
+        const SizedBox(height: 6),
+        // One row, no wrap: 9 × 28 + 8 × 6 = 300 px fits the
+        // 328 px content width, so all swatches stay visible.
+        Row(
+          children: [
+            for (var i = 0; i < _ribbonSwatches.length; i++) ...[
+              if (i > 0) const SizedBox(width: 6),
+              InkWell(
+                key: Key('swatch-$keyId-${_ribbonSwatches[i]}'),
+                onTap: () =>
+                    _updatePreset(() => ribbon.color = _ribbonSwatches[i]),
                 borderRadius: BorderRadius.circular(20),
                 child: Container(
-                  width: 30,
-                  height: 30,
+                  width: 28,
+                  height: 28,
                   decoration: BoxDecoration(
-                    color: Color(c),
+                    color: Color(_ribbonSwatches[i]),
                     shape: BoxShape.circle,
                     border: Border.all(
-                      color: selected ? Colors.white : Colors.white24,
-                      width: selected ? 3 : 1,
+                      color: ribbon.color == _ribbonSwatches[i]
+                          ? Colors.white
+                          : Colors.white24,
+                      width: ribbon.color == _ribbonSwatches[i] ? 3 : 1,
                     ),
                   ),
-                  child: selected
+                  child: ribbon.color == _ribbonSwatches[i]
                       ? const Icon(Icons.check, size: 15, color: Colors.white)
                       : null,
                 ),
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              const Text('Speed'),
-              Expanded(
-                child: Slider(
-                  key: Key('ribbonSpeed-$keyId'),
-                  value: ribbon.speed,
-                  min: 0.25,
-                  max: 2.5,
-                  divisions: 45,
-                  onChanged: (v) => _updatePreset(() => ribbon.speed = v),
-                ),
-              ),
-              Text('${ribbon.speed.toStringAsFixed(1)}×'),
-            ],
-          ),
-          Row(
-            children: [
-              const Text('Direction'),
-              const SizedBox(width: 10),
-              Expanded(
-                child: SegmentedButton<RibbonDirection>(
-                  segments: const [
-                    ButtonSegment(
-                      value: RibbonDirection.rtl,
-                      label: Text('RTL'),
-                      icon: Icon(Icons.arrow_back, size: 16),
-                    ),
-                    ButtonSegment(
-                      value: RibbonDirection.ltr,
-                      label: Text('LTR'),
-                      icon: Icon(Icons.arrow_forward, size: 16),
-                    ),
-                  ],
-                  selected: {ribbon.direction},
-                  onSelectionChanged: (selected) =>
-                      _updatePreset(() => ribbon.direction = selected.first),
-                ),
               ),
             ],
-          ),
-          const SizedBox(height: 4),
-          Row(
-            children: [
-              const Text('Size'),
-              const SizedBox(width: 8),
-              IconButton(
-                key: Key('sizeDown-$keyId'),
-                icon: const Icon(Icons.remove, size: 18),
-                onPressed: () => _updatePreset(
-                  () => ribbon.fontSize =
-                      (ribbon.fontSize - 1).clamp(10, 40).toDouble(),
-                ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// ONE preset ribbon's style editor — speed + size on one
+  /// row, direction full-width below. §10 Item A companion to
+  /// [_presetRibbonEditor]; same keys as the old combined
+  /// editor.
+  Widget _presetRibbonStyleEditor({
+    required String keyId,
+    required RibbonConfig ribbon,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Text('Speed'),
+            Expanded(
+              child: Slider(
+                key: Key('ribbonSpeed-$keyId'),
+                value: ribbon.speed,
+                min: 0.25,
+                max: 2.5,
+                divisions: 45,
+                onChanged: (v) => _updatePreset(() => ribbon.speed = v),
               ),
-              Text(
-                ribbon.fontSize.toInt().toString(),
-                style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            Text('${ribbon.speed.toStringAsFixed(1)}×'),
+            const SizedBox(width: 10),
+            const Text('Size'),
+            IconButton(
+              key: Key('sizeDown-$keyId'),
+              icon: const Icon(Icons.remove, size: 18),
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              padding: EdgeInsets.zero,
+              onPressed: () => _updatePreset(
+                () => ribbon.fontSize = (ribbon.fontSize - 1)
+                    .clamp(10, 40)
+                    .toDouble(),
               ),
-              IconButton(
-                key: Key('sizeUp-$keyId'),
-                icon: const Icon(Icons.add, size: 18),
-                onPressed: () => _updatePreset(
-                  () => ribbon.fontSize =
-                      (ribbon.fontSize + 1).clamp(10, 40).toDouble(),
-                ),
+            ),
+            Text(
+              ribbon.fontSize.toInt().toString(),
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            IconButton(
+              key: Key('sizeUp-$keyId'),
+              icon: const Icon(Icons.add, size: 18),
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              padding: EdgeInsets.zero,
+              onPressed: () => _updatePreset(
+                () => ribbon.fontSize = (ribbon.fontSize + 1)
+                    .clamp(10, 40)
+                    .toDouble(),
               ),
-            ],
-          ),
-        ],
-      ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            const Text('Direction'),
+            const SizedBox(width: 10),
+            Expanded(
+              child: SegmentedButton<RibbonDirection>(
+                segments: const [
+                  ButtonSegment(
+                    value: RibbonDirection.rtl,
+                    label: Text('RTL'),
+                    icon: Icon(Icons.arrow_back, size: 16),
+                  ),
+                  ButtonSegment(
+                    value: RibbonDirection.ltr,
+                    label: Text('LTR'),
+                    icon: Icon(Icons.arrow_forward, size: 16),
+                  ),
+                ],
+                selected: {ribbon.direction},
+                onSelectionChanged: (selected) =>
+                    _updatePreset(() => ribbon.direction = selected.first),
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -6267,188 +6694,183 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// auto remove, manual colour pick (eyedropper on the logo
   /// itself) + tolerance, and undo. Works on a keyed COPY;
   /// the original file is never touched.
-  Widget _logoImageKeySection(ChannelPreset preset) {
-    final keyed = preset.logoImageKeyColor != null &&
-        preset.logoImageSourcePath != null;
+  // §10 Item A (P4): split into Background (intro + tolerance)
+  // / Key (auto + pick + remove) / Picker (eyedropper, 120 px)
+  // so no section scrolls. The 'background' marker lives in
+  // _logoPanel; this returns the section bodies.
+  List<Widget> _logoImageKeySection(ChannelPreset preset) {
+    final keyed =
+        preset.logoImageKeyColor != null && preset.logoImageSourcePath != null;
     final sourcePath = preset.logoImageSourcePath ?? preset.logoPath;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const Divider(height: 18),
-        const Text(
-          'Background (chroma key)',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          _logoImageKeyBusy
-              ? 'Working…'
-              : _logoImageKeyNote.isNotEmpty
-                  ? _logoImageKeyNote
-                  : 'Remove the logo picture\'s background — '
-                      'automatically, or pick the colour yourself. '
-                      'Works best on a solid background.',
-          key: const Key('logoKeyNote'),
-          style: const TextStyle(color: Colors.grey, fontSize: 12),
-        ),
-        if (keyed) ...[
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Container(
-                width: 18,
-                height: 18,
-                decoration: BoxDecoration(
-                  color: Color(preset.logoImageKeyColor!),
-                  border: Border.all(color: Colors.white24),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                'Keyed colour ${LogoKeyService.displayHex(preset.logoImageKeyColor!)}',
-                style: const TextStyle(fontSize: 12.5),
-              ),
-            ],
-          ),
-        ],
+    return [
+      const Text(
+        'Background (chroma key)',
+        style: TextStyle(fontWeight: FontWeight.bold),
+      ),
+      const SizedBox(height: 4),
+      Text(
+        _logoImageKeyBusy
+            ? 'Working…'
+            : _logoImageKeyNote.isNotEmpty
+            ? _logoImageKeyNote
+            : 'Auto-remove the background, or pick the '
+                  'colour yourself. Works best on a solid '
+                  'background.',
+        key: const Key('logoKeyNote'),
+        style: const TextStyle(color: Colors.grey, fontSize: 12),
+      ),
+      if (keyed) ...[
         const SizedBox(height: 6),
         Row(
           children: [
-            const Text('Tolerance'),
-            Expanded(
-              child: Slider(
-                key: const Key('logoKeyToleranceSlider'),
-                value: preset.logoImageKeyTolerance.clamp(0.05, 0.60),
-                min: 0.05,
-                max: 0.60,
-                divisions: 22,
-                label:
-                    '${(preset.logoImageKeyTolerance * 100).round()}%',
-                onChanged: _logoImageKeyBusy
-                    ? null
-                    : (v) => _updatePreset(
-                          () => preset.logoImageKeyTolerance = v,
-                        ),
-                onChangeEnd: _logoImageKeyBusy
-                    ? null
-                    : (v) {
-                        // Re-key live with the same colour at
-                        // the new tolerance (only when a key
-                        // colour exists — otherwise the slider
-                        // just arms the next Auto/Pick).
-                        final c = preset.logoImageKeyColor;
-                        if (c != null) _applyLogoImageKey(c, v);
-                      },
+            Container(
+              width: 18,
+              height: 18,
+              decoration: BoxDecoration(
+                color: Color(preset.logoImageKeyColor!),
+                border: Border.all(color: Colors.white24),
+                borderRadius: BorderRadius.circular(4),
               ),
             ),
-            Text('${(preset.logoImageKeyTolerance * 100).round()}%'),
+            const SizedBox(width: 8),
+            Text(
+              'Keyed colour ${LogoKeyService.displayHex(preset.logoImageKeyColor!)}',
+              style: const TextStyle(fontSize: 12.5),
+            ),
           ],
         ),
-        Wrap(
-          spacing: 8,
-          runSpacing: 4,
-          children: [
-            OutlinedButton.icon(
-              key: const Key('logoKeyAutoButton'),
-              onPressed: _logoImageKeyBusy ? null : _autoKeyLogoImage,
-              icon: const Icon(Icons.auto_fix_high, size: 17),
-              label: const Text('Auto remove background'),
-            ),
-            OutlinedButton.icon(
-              key: const Key('logoKeyPickButton'),
-              onPressed: _logoImageKeyBusy
-                  ? null
-                  : () async {
-                      if (_logoKeyPickArmed) {
-                        setState(() => _logoKeyPickArmed = false);
-                        return;
-                      }
-                      if (sourcePath == null) return;
-                      final decoded = await LogoKeyService.decodeImageFile(
-                        File(sourcePath),
-                      );
-                      if (!mounted) return;
-                      setState(() {
-                        _logoKeySourceSize = decoded == null
-                            ? null
-                            : Size(
-                                decoded.width.toDouble(),
-                                decoded.height.toDouble(),
-                              );
-                        _logoKeyPickArmed = decoded != null;
-                        if (decoded == null) {
-                          _logoImageKeyNote =
-                              'This image could not be read for picking.';
-                        }
-                      });
-                    },
-              icon: const Icon(Icons.colorize, size: 17),
-              label: Text(
-                _logoKeyPickArmed ? 'Tap the logo below…' : 'Pick key colour',
-              ),
-            ),
-            if (keyed)
-              OutlinedButton.icon(
-                key: const Key('logoKeyRemoveButton'),
-                onPressed: _logoImageKeyBusy ? null : _clearLogoImageKey,
-                icon: const Icon(Icons.undo, size: 17),
-                label: const Text('Remove key'),
-              ),
-          ],
-        ),
-        if (_logoKeyPickArmed && sourcePath != null) ...[
-          const SizedBox(height: 8),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final boxW = constraints.maxWidth;
-              const boxH = 180.0;
-              return GestureDetector(
-                key: const Key('logoKeyDropper'),
-                onTapDown: (details) async {
-                  final img = _logoKeySourceSize;
-                  if (img == null || img.width <= 0 || img.height <= 0) {
-                    return;
-                  }
-                  // Contain-fit math: the drawn rect of the
-                  // image inside this box.
-                  final scale = math.min(boxW / img.width, boxH / img.height);
-                  final dw = img.width * scale;
-                  final dh = img.height * scale;
-                  final ox = (boxW - dw) / 2;
-                  final oy = (boxH - dh) / 2;
-                  final fx = (details.localPosition.dx - ox) / dw;
-                  final fy = (details.localPosition.dy - oy) / dh;
-                  if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
-                  final argb = await LogoKeyService.sampleImagePixel(
-                    File(sourcePath),
-                    fx,
-                    fy,
-                  );
-                  if (!mounted || argb == null) return;
-                  setState(() => _logoKeyPickArmed = false);
-                  await _applyLogoImageKey(
-                    argb,
-                    preset.logoImageKeyTolerance,
-                  );
-                },
-                child: Container(
-                  width: boxW,
-                  height: boxH,
-                  decoration: BoxDecoration(
-                    color: TjProTheme.motionPanel,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFFFC800)),
-                  ),
-                  child: Image.file(File(sourcePath), fit: BoxFit.contain),
-                ),
-              );
-            },
-          ),
-        ],
-        const SizedBox(height: 6),
       ],
-    );
+      const SizedBox(height: 6),
+      Row(
+        children: [
+          const Text('Tolerance'),
+          Expanded(
+            child: Slider(
+              key: const Key('logoKeyToleranceSlider'),
+              value: preset.logoImageKeyTolerance.clamp(0.05, 0.60),
+              min: 0.05,
+              max: 0.60,
+              divisions: 22,
+              label: '${(preset.logoImageKeyTolerance * 100).round()}%',
+              onChanged: _logoImageKeyBusy
+                  ? null
+                  : (v) =>
+                        _updatePreset(() => preset.logoImageKeyTolerance = v),
+              onChangeEnd: _logoImageKeyBusy
+                  ? null
+                  : (v) {
+                      // Re-key live with the same colour at
+                      // the new tolerance (only when a key
+                      // colour exists — otherwise the slider
+                      // just arms the next Auto/Pick).
+                      final c = preset.logoImageKeyColor;
+                      if (c != null) _applyLogoImageKey(c, v);
+                    },
+            ),
+          ),
+          Text('${(preset.logoImageKeyTolerance * 100).round()}%'),
+        ],
+      ),
+      const _NsSection('key', 'Key', Icons.colorize),
+      Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          OutlinedButton.icon(
+            key: const Key('logoKeyAutoButton'),
+            onPressed: _logoImageKeyBusy ? null : _autoKeyLogoImage,
+            icon: const Icon(Icons.auto_fix_high, size: 17),
+            label: const Text('Auto remove background'),
+          ),
+          OutlinedButton.icon(
+            key: const Key('logoKeyPickButton'),
+            onPressed: _logoImageKeyBusy
+                ? null
+                : () async {
+                    if (_logoKeyPickArmed) {
+                      setState(() => _logoKeyPickArmed = false);
+                      return;
+                    }
+                    if (sourcePath == null) return;
+                    final decoded = await LogoKeyService.decodeImageFile(
+                      File(sourcePath),
+                    );
+                    if (!mounted) return;
+                    setState(() {
+                      _logoKeySourceSize = decoded == null
+                          ? null
+                          : Size(
+                              decoded.width.toDouble(),
+                              decoded.height.toDouble(),
+                            );
+                      _logoKeyPickArmed = decoded != null;
+                      if (decoded == null) {
+                        _logoImageKeyNote =
+                            'This image could not be read for picking.';
+                      }
+                    });
+                  },
+            icon: const Icon(Icons.colorize, size: 17),
+            label: Text(
+              _logoKeyPickArmed ? 'Tap the logo below…' : 'Pick key colour',
+            ),
+          ),
+          if (keyed)
+            OutlinedButton.icon(
+              key: const Key('logoKeyRemoveButton'),
+              onPressed: _logoImageKeyBusy ? null : _clearLogoImageKey,
+              icon: const Icon(Icons.undo, size: 17),
+              label: const Text('Remove key'),
+            ),
+        ],
+      ),
+      if (_logoKeyPickArmed && sourcePath != null) ...[
+        const _NsSection('picker', 'Picker', Icons.touch_app_outlined),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final boxW = constraints.maxWidth;
+            const boxH = 120.0; // §10 Item A (P3): 180 → 120 px — the box only needs to be big enough to tap a colour on.
+            return GestureDetector(
+              key: const Key('logoKeyDropper'),
+              onTapDown: (details) async {
+                final img = _logoKeySourceSize;
+                if (img == null || img.width <= 0 || img.height <= 0) {
+                  return;
+                }
+                // Contain-fit math: the drawn rect of the
+                // image inside this box.
+                final scale = math.min(boxW / img.width, boxH / img.height);
+                final dw = img.width * scale;
+                final dh = img.height * scale;
+                final ox = (boxW - dw) / 2;
+                final oy = (boxH - dh) / 2;
+                final fx = (details.localPosition.dx - ox) / dw;
+                final fy = (details.localPosition.dy - oy) / dh;
+                if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+                final argb = await LogoKeyService.sampleImagePixel(
+                  File(sourcePath),
+                  fx,
+                  fy,
+                );
+                if (!mounted || argb == null) return;
+                setState(() => _logoKeyPickArmed = false);
+                await _applyLogoImageKey(argb, preset.logoImageKeyTolerance);
+              },
+              child: Container(
+                width: boxW,
+                height: boxH,
+                decoration: BoxDecoration(
+                  color: TjProTheme.motionPanel,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFFFC800)),
+                ),
+                child: Image.file(File(sourcePath), fit: BoxFit.contain),
+              ),
+            );
+          },
+        ),
+      ],
+    ];
   }
 
   /// Logo panel (#47; v1.5.2 fix #68a): the REPLACE action is
@@ -6461,9 +6883,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     final logoOv = _elementOv(project, NewsElement.logo);
     final isVideo = preset.logoMediaKind == 'video';
     final logoPath = preset.logoPath;
-    final hasLogo =
-        !isVideo && logoPath != null && File(logoPath).existsSync();
-    final hasVideo = isVideo &&
+    final hasLogo = !isVideo && logoPath != null && File(logoPath).existsSync();
+    final hasVideo =
+        isVideo &&
         preset.logoVideoPath != null &&
         File(preset.logoVideoPath!).existsSync();
     final stillPath = preset.logoVideoStillPath;
@@ -6490,9 +6912,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     } else {
       statusText = hasLogo
           ? '3D Cube logo — this picture becomes a cube and '
-              'full 360° ghoomegi.'
+                'full 360° ghoomegi.'
           : 'Default channel logo (cube) — give your own picture '
-              'to wohi cube banegi.';
+                'to wohi cube banegi.';
     }
     return _panelShell('Logo', [
       const _NsSection('logo', 'Logo', Icons.image_outlined),
@@ -6522,10 +6944,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           style: FilledButton.styleFrom(
             backgroundColor: const Color(0xFFFFC800),
             foregroundColor: Colors.black,
-            padding: const EdgeInsets.symmetric(
-              horizontal: 16,
-              vertical: 12,
-            ),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           ),
         ),
       ),
@@ -6558,6 +6977,13 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ),
       ),
       const SizedBox(height: 10),
+      // §10 Item A (P4): the source (thumb + pick + remove +
+      // status) is its own section — the status text was
+      // squeezed beside Remove into a 103 px column and wrapped
+      // to 10 lines (170 px). Pick + Remove sit side by side
+      // now (still prominent, per Point #40) and the status
+      // gets its own full-width line below.
+      const _NsSection('source', 'Source', Icons.image_outlined),
       Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -6570,37 +6996,28 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             ),
             child: isVideo
                 ? (hasStill
-                    ? ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Image.file(
-                          File(stillPath),
-                          fit: BoxFit.contain,
-                        ),
-                      )
-                    : const Icon(
-                        Icons.movie_outlined,
-                        color: Colors.grey,
-                      ))
+                      ? ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.file(
+                            File(stillPath),
+                            fit: BoxFit.contain,
+                          ),
+                        )
+                      : const Icon(Icons.movie_outlined, color: Colors.grey))
                 : (hasLogo
-                    ? ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Image.file(
-                          File(logoPath),
-                          fit: BoxFit.contain,
-                        ),
-                      )
-                    : const Icon(
-                        Icons.image_outlined,
-                        color: Colors.grey,
-                      )),
+                      ? ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.file(
+                            File(logoPath),
+                            fit: BoxFit.contain,
+                          ),
+                        )
+                      : const Icon(Icons.image_outlined, color: Colors.grey)),
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (isVideo)
-                  FilledButton.icon(
+            child: isVideo
+                ? FilledButton.icon(
                     key: const Key('logoVideoPickButton'),
                     onPressed: _logoVideoBusy ? null : _pickLogoVideo,
                     icon: const Icon(Icons.movie_outlined, size: 18),
@@ -6610,8 +7027,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                         _logoVideoBusy
                             ? 'Checking…'
                             : hasVideo
-                                ? 'Video badlein'
-                                : 'Choose logo video',
+                            ? 'Video badlein'
+                            : 'Choose logo video',
                       ),
                     ),
                     style: FilledButton.styleFrom(
@@ -6620,16 +7037,13 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                       padding: const EdgeInsets.symmetric(vertical: 12),
                     ),
                   )
-                else
-                  FilledButton.icon(
+                : FilledButton.icon(
                     key: const Key('logoPickButton'),
                     onPressed: _pickLogo,
                     icon: const Icon(Icons.upload_file_outlined, size: 18),
                     label: FittedBox(
                       fit: BoxFit.scaleDown,
-                      child: Text(
-                        hasLogo ? 'Logo badlein' : 'Choose logo',
-                      ),
+                      child: Text(hasLogo ? 'Logo badlein' : 'Choose logo'),
                     ),
                     style: FilledButton.styleFrom(
                       backgroundColor: const Color(0xFFFFC800),
@@ -6637,38 +7051,28 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                       padding: const EdgeInsets.symmetric(vertical: 12),
                     ),
                   ),
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        statusText,
-                        key: const Key('logoStatusText'),
-                        style: const TextStyle(
-                          color: Colors.grey,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                    if (logoPath != null ||
-                        preset.logoVideoPath != null) ...[
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        key: const Key('logoRemoveButton'),
-                        onPressed: _removeLogo,
-                        icon: const Icon(Icons.delete_outline, size: 18),
-                        label: const FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text('Remove'),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ],
-            ),
           ),
+          if (logoPath != null || preset.logoVideoPath != null) ...[
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton.icon(
+                key: const Key('logoRemoveButton'),
+                onPressed: _removeLogo,
+                icon: const Icon(Icons.delete_outline, size: 18),
+                label: const FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('Remove'),
+                ),
+              ),
+            ),
+          ],
         ],
+      ),
+      const SizedBox(height: 8),
+      Text(
+        statusText,
+        key: const Key('logoStatusText'),
+        style: const TextStyle(color: Colors.grey, fontSize: 12),
       ),
       const SizedBox(height: 6),
       const _NsSection(
@@ -6681,26 +7085,32 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       // automatically at pick time (Build 12, above); Point
       // #43 (v1.28.0): they ALSO get a manual re-key section
       // (pick the key colour off the still, re-key the video).
-      if (!isVideo && hasLogo) _logoImageKeySection(preset),
-      if (isVideo && hasVideo) _logoVideoKeySection(preset),
-      const _NsSection('cube', 'Cube', Icons.view_in_ar_outlined),
-      SwitchListTile(
-        key: const Key('logoRotateSwitch'),
-        title: const Text('Logo rotate (full 3D rotation)'),
-        value: preset.logoRotate,
-        onChanged: (v) async {
-          preset.logoRotate = v;
-          await persistPresetChange(preset);
-          if (mounted) setState(() {});
-        },
-      ),
-      // Build 13 (point #19): the cube's own controls — VIEW
-      // (Samne / Upar Se / Neeche Se + tilt), speed, direction,
-      // pedestal, and a picture per face. All of them write the
-      // preset, so preview and export render the same cube.
-      const Text(
-        'Cube View — how the cube appears',
-        style: TextStyle(fontWeight: FontWeight.bold),
+      if (!isVideo && hasLogo) ..._logoImageKeySection(preset),
+      if (isVideo && hasVideo) ..._logoVideoKeySection(preset),
+      // §10 Item A (P1): the Cube section was ~640 px — four
+      // drill-down sections now: View (rotate + view + tilt),
+      // Spin (speed + direction + pedestal), Faces, Position.
+      // All keys and controllers are unchanged.
+      const _NsSection('cube', 'View', Icons.view_in_ar_outlined),
+      Row(
+        children: [
+          const Expanded(
+            child: Text(
+              'Logo rotate (full 3D rotation)',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+          Switch(
+            key: const Key('logoRotateSwitch'),
+            value: preset.logoRotate,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onChanged: (v) async {
+              preset.logoRotate = v;
+              await persistPresetChange(preset);
+              if (mounted) setState(() {});
+            },
+          ),
+        ],
       ),
       const SizedBox(height: 6),
       SingleChildScrollView(
@@ -6729,17 +7139,15 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         value: preset.logoCubeTilt,
         min: -1.2,
         max: 1.2,
-        onChanged: (v) =>
-            _updatePreset(() => preset.logoCubeTilt = v),
+        onChanged: (v) => _updatePreset(() => preset.logoCubeTilt = v),
       ),
+      const _NsSection('spin', 'Spin', Icons.rotate_right),
       _elementSlider(
-        label:
-            'Rotate Speed (${preset.logoCubeSpeedSec.toStringAsFixed(1)}s / round)',
+        label: 'Speed (s / round)',
         value: preset.logoCubeSpeedSec,
         min: 2,
         max: 12,
-        onChanged: (v) =>
-            _updatePreset(() => preset.logoCubeSpeedSec = v),
+        onChanged: (v) => _updatePreset(() => preset.logoCubeSpeedSec = v),
       ),
       const SizedBox(height: 4),
       SingleChildScrollView(
@@ -6764,18 +7172,24 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ],
         ),
       ),
-      SwitchListTile(
-        key: const Key('logoPedestalSwitch'),
-        title: const Text('Pedestal (base under the cube)'),
-        value: preset.logoCubePedestal,
-        onChanged: (v) =>
-            _updatePreset(() => preset.logoCubePedestal = v),
-      ),
-      const Text(
-        'Cube Faces — a separate picture for each side (empty = main logo)',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
       const SizedBox(height: 6),
+      Row(
+        children: [
+          const Expanded(
+            child: Text(
+              'Pedestal (base under the cube)',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+          Switch(
+            key: const Key('logoPedestalSwitch'),
+            value: preset.logoCubePedestal,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onChanged: (v) => _updatePreset(() => preset.logoCubePedestal = v),
+          ),
+        ],
+      ),
+      const _NsSection('faces', 'Faces', Icons.grid_view),
       Wrap(
         spacing: 8,
         runSpacing: 8,
@@ -6791,46 +7205,34 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             _logoFaceTile(preset, face),
         ],
       ),
-      const SizedBox(height: 10),
-      const Text(
-        'Position / size',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
+      const _NsSection('position', 'Position', Icons.open_with),
       _elementSlider(
         label: 'Left / Right',
         value: logoOv.dx,
         min: -0.3,
         max: 0.3,
-        onChanged: (v) => _setElementOverride(
-          NewsElement.logo,
-          logoOv.copyWith(dx: v),
-        ),
+        onChanged: (v) =>
+            _setElementOverride(NewsElement.logo, logoOv.copyWith(dx: v)),
       ),
       _elementSlider(
         label: 'Up / Down',
         value: logoOv.dy,
         min: -0.3,
         max: 0.3,
-        onChanged: (v) => _setElementOverride(
-          NewsElement.logo,
-          logoOv.copyWith(dy: v),
-        ),
+        onChanged: (v) =>
+            _setElementOverride(NewsElement.logo, logoOv.copyWith(dy: v)),
       ),
       _elementSlider(
         label: 'Size',
         value: logoOv.scale,
         min: 0.5,
         max: 2.0,
-        onChanged: (v) => _setElementOverride(
-          NewsElement.logo,
-          logoOv.copyWith(scale: v),
-        ),
+        onChanged: (v) =>
+            _setElementOverride(NewsElement.logo, logoOv.copyWith(scale: v)),
       ),
       const _NsSection('parts', 'Parts', Icons.call_split),
-      const Divider(height: 26),
       ..._logoPartsSection(preset),
       const _NsSection('saved', 'Saved', Icons.bookmark_outline),
-      const Divider(height: 26),
       ..._permanentLogoSection(preset),
     ]);
   }
@@ -6850,36 +7252,28 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     final parts = preset.logoParts;
     final now = DateTime.now().millisecondsSinceEpoch;
     final saveState = logoPartsSaveState(preset.logoPartsSavedAtMs, now);
-    final savedCurrent = saveState == LogoPartsSaveState.active &&
+    final savedCurrent =
+        saveState == LogoPartsSaveState.active &&
         preset.logoPartsSavedJson ==
             encodeLogoPartsSave(parts, preset.logoPartsScene);
     final selIdx = _selectedPartIndex(preset);
     final selPart = selIdx >= 0 ? parts[selIdx] : null;
     return [
-      const Text(
-        'Logo Parts — the logo\'s own parts (elements)',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
-      const SizedBox(height: 4),
-      const Text(
-        'Each part = one box + the design inside it (text with its own box '
-        'is one part). Each part, from its own centre (pivot), at its own speed '
-        'and style (Flat / 3D) — just like professional '
-        'like logos.',
-        style: TextStyle(fontSize: 12, color: Colors.grey),
-      ),
-      const SizedBox(height: 8),
+      // §10 Item A (P4): the title + explainer are dropped (the
+      // sub-bar labels the section); the preview is 100 px
+      // (viewport − dock − gaps at 360x640) and each dock tab's
+      // controls are their own section below — the dock jumps
+      // to them, and the sub-bar lists them too.
       if (preset.logoPath == null)
         const Text(
           'Select the logo from above first — the parts will be made of that logo.',
           style: TextStyle(fontSize: 12, color: Colors.grey),
         )
       else ...[
-        // --- BARA preview (sabit size; tap = hissa select) ---
+        // --- Preview (fixed 100 px; tap = hissa select) ---
         LayoutBuilder(
           builder: (context, constraints) {
-            final side =
-                constraints.maxWidth > 248 ? 248.0 : constraints.maxWidth;
+            const side = 100.0;
             return Center(
               child: Container(
                 key: const Key('logoPartsCombinedPreview'),
@@ -6910,8 +7304,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                             File(preset.logoPath!),
                             fit: BoxFit.contain,
                             errorBuilder: (context, error, stackTrace) =>
-                                const Icon(Icons.image_outlined,
-                                    color: Colors.grey),
+                                const Icon(
+                                  Icons.image_outlined,
+                                  color: Colors.grey,
+                                ),
                           ),
                         ),
                       )
@@ -6939,9 +7335,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                         onBoxChanged: (id, box) => setState(() {
                           preset.logoParts = [
                             for (final part in preset.logoParts)
-                              part.id == id
-                                  ? part.copyWith(box: box)
-                                  : part,
+                              part.id == id ? part.copyWith(box: box) : part,
                           ];
                         }),
                         onBoxDrawn: (box) => setState(() {
@@ -7004,7 +7398,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           },
         ),
         const SizedBox(height: 8),
-        // --- Chuna hua hissa (har tab mein waisa hi) ---
+        // --- Chuna hua hissa ---
         if (selPart != null)
           Row(
             children: [
@@ -7033,8 +7427,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               ),
             ],
           ),
-        const SizedBox(height: 8),
-        // --- DOCK: buttons tarteeb se ---
+        if (selPart != null) const SizedBox(height: 8),
+        // --- DOCK: buttons tarteeb se (tap = jump to that
+        // tab's section) ---
         Row(
           key: const Key('logoPartsDock'),
           children: [
@@ -7058,6 +7453,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                     onSelected: (_) => setState(() {
                       _partsTab = id;
                       if (id != 'hisay') _partsDrawMode = false;
+                      final i = _nsBarSections.indexWhere(
+                        (s) => s.$1 == 'part-$id',
+                      );
+                      if (i >= 0) _nsSectionSel = i;
                     }),
                   ),
                 ),
@@ -7065,17 +7464,20 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             ],
           ],
         ),
-        const SizedBox(height: 8),
-        // --- Sirf chune huay button ke controls ---
-        switch (_partsTab) {
-          'logo' => _partsLogoTab(preset),
-          'ghumao' => _partsGhumaoTab(preset, selIdx),
-          'waqt' => _partsWaqtTab(preset),
-          'glow' => _partsGlowTab(preset),
-          'save' => _partsSaveTab(preset, saveState, savedCurrent, now),
-          _ => _partsHisayTab(preset),
-        },
       ],
+      // --- Each dock tab's controls are their own section. ---
+      const _NsSection('part-logo', 'Logo', Icons.image_outlined),
+      ..._partsLogoTab(preset),
+      const _NsSection('part-hisay', 'Hisay', Icons.call_split),
+      ..._partsHisayTab(preset),
+      const _NsSection('part-ghumao', 'Rotate', Icons.rotate_right),
+      _partsGhumaoTab(preset, selIdx),
+      const _NsSection('part-waqt', 'Timing', Icons.schedule),
+      _partsWaqtTab(preset),
+      const _NsSection('part-glow', 'Glow', Icons.auto_awesome),
+      ..._partsGlowTab(preset),
+      const _NsSection('part-save', 'Save', Icons.save_outlined),
+      ..._partsSaveTab(preset, saveState, savedCurrent, now),
     ];
   }
 
@@ -7102,125 +7504,291 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   }
 
   /// Dock tab 1 — LOGO: the master the parts look into.
-  Widget _partsLogoTab(ChannelPreset preset) {
-    final stale = preset.logoPartsSourcePath != null &&
+  /// §10 Item A (P4): split into the master (this section)
+  /// and Keying (its own section) — the two together were
+  /// 310 px.
+  List<Widget> _partsLogoTab(ChannelPreset preset) {
+    final stale =
+        preset.logoPartsSourcePath != null &&
         preset.logoPartsSourcePath != preset.logoPath;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                color: TjProTheme.motionPanel,
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: Image.file(
-                  File(preset.logoPath!),
-                  fit: BoxFit.contain,
-                  errorBuilder: (context, error, stackTrace) =>
-                      const Icon(Icons.broken_image_outlined, size: 18),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                preset.logoParts.isEmpty
-                    ? 'Parts will be made of this logo. Go to the Parts tab and '
-                        'Tap Auto suggest or create a box yourself.'
-                    : '${preset.logoParts.length} parts belong to this logo. '
-                        'To change the logo, change it from the section above — '
-                        'then the Parts will have to be created again.',
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-            ),
-          ],
-        ),
-        if (stale)
-          const Padding(
-            padding: EdgeInsets.only(top: 6),
-            child: Text(
-              'The logo has changed — these parts belong to the old logo. '
-              'Suggest again from the Parts tab.',
-              style: TextStyle(fontSize: 12, color: Color(0xFFFFC800)),
-            ),
-          ),
-        const SizedBox(height: 10),
-        // --- KEYING MAZBOOTI (Option 3, Build 3): solid
-        // background wale logo ki background keying kitni
-        // sakht ho — Auto tajweez isi keying se hisay dhoondti
-        // hai. Default wahi mazbooti hai jo hamesha thi. ---
+    if (preset.logoPath == null) {
+      return const [
         Text(
-          'Keying strength: '
-          '${(preset.logoPartsScene.keyingStrength * 100).round()}%',
-          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-        ),
-        Row(
-          children: [
-            const Text('Light', style: TextStyle(fontSize: 11)),
-            Expanded(
-              child: Slider(
-                key: const Key('logoKeyingStrength'),
-                value: preset.logoPartsScene.keyingStrength,
-                min: 0,
-                max: 1,
-                divisions: 20,
-                onChanged: (v) => setState(
-                  () => preset.logoPartsScene =
-                      preset.logoPartsScene.copyWith(keyingStrength: v),
-                ),
-              ),
-            ),
-            const Text('Clearer', style: TextStyle(fontSize: 11)),
-          ],
-        ),
-        const Text(
-          'On a solid-background logo, Auto suggest first '
-          'keys the background. Light = the edges stay safe '
-          'stay; more = colours close to the background also '
-          'are removed. Change the slider and from the Parts tab again '
-          'suggest — the effect will show then.',
+          'Select the logo from above first — the parts will be made of that logo.',
           style: TextStyle(fontSize: 12, color: Colors.grey),
         ),
-      ],
-    );
+      ];
+    }
+    return [
+      Row(
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: TjProTheme.motionPanel,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: Image.file(
+                File(preset.logoPath!),
+                fit: BoxFit.contain,
+                errorBuilder: (context, error, stackTrace) =>
+                    const Icon(Icons.broken_image_outlined, size: 18),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              preset.logoParts.isEmpty
+                  ? 'Parts will be made of this logo. Go to the Parts tab and '
+                        'Tap Auto suggest or create a box yourself.'
+                  : '${preset.logoParts.length} parts belong to this logo. '
+                        'To change the logo, change it from the section above — '
+                        'then the Parts will have to be created again.',
+              style: const TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+          ),
+        ],
+      ),
+      if (stale)
+        const Padding(
+          padding: EdgeInsets.only(top: 6),
+          child: Text(
+            'The logo has changed — these parts belong to the old logo. '
+            'Suggest again from the Parts tab.',
+            style: TextStyle(fontSize: 12, color: Color(0xFFFFC800)),
+          ),
+        ),
+      const _NsSection('part-logo-key', 'Keying', Icons.tune),
+      // --- KEYING MAZBOOTI (Option 3, Build 3): solid
+      // background wale logo ki background keying kitni
+      // sakht ho — Auto tajweez isi keying se hisay dhoondti
+      // hai. Default wahi mazbooti hai jo hamesha thi. ---
+      Text(
+        'Keying strength: '
+        '${(preset.logoPartsScene.keyingStrength * 100).round()}%',
+        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+      ),
+      Row(
+        children: [
+          const Text('Light', style: TextStyle(fontSize: 11)),
+          Expanded(
+            child: Slider(
+              key: const Key('logoKeyingStrength'),
+              value: preset.logoPartsScene.keyingStrength,
+              min: 0,
+              max: 1,
+              divisions: 20,
+              onChanged: (v) => setState(
+                () => preset.logoPartsScene = preset.logoPartsScene.copyWith(
+                  keyingStrength: v,
+                ),
+              ),
+            ),
+          ),
+          const Text('Clearer', style: TextStyle(fontSize: 11)),
+        ],
+      ),
+      const Text(
+        'On a solid-background logo, Auto suggest first '
+        'keys the background. Light keeps the edges safe; '
+        'more also removes colours close to the background.',
+        style: TextStyle(fontSize: 12, color: Colors.grey),
+      ),
+    ];
   }
 
   /// Dock tab 2 — HISAY: propose, draw, select, layer order.
-  Widget _partsHisayTab(ChannelPreset preset) {
+  /// Dock tab 2 — HISAY: propose, draw, select, layer order.
+  /// §10 Item A (P4): split into Create (propose/draw/reset)
+  /// / Count (manual count + animation mode) / Help (how to
+  /// use + the part list + the chosen-part tools) — the tab
+  /// was 418 px.
+  List<Widget> _partsHisayTab(ChannelPreset preset) {
     final parts = preset.logoParts;
     final selIdx = _selectedPartIndex(preset);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
+    return [
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          OutlinedButton.icon(
+            key: const Key('logoPartsProposeButton'),
+            onPressed: _partsBusy ? null : _proposeLogoParts,
+            icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+            label: Text(
+              _partsBusy
+                  ? 'Suggesting…'
+                  : parts.isEmpty
+                  ? 'Suggest parts automatically'
+                  : 'Suggest again',
+            ),
+          ),
+          OutlinedButton.icon(
+            key: const Key('logoPartsDrawButton'),
+            onPressed: () => setState(() => _partsDrawMode = !_partsDrawMode),
+            icon: const Icon(Icons.crop_free, size: 18),
+            label: Text(_partsDrawMode ? 'Box banana band' : 'Create new box'),
+            style: _partsDrawMode
+                ? OutlinedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFFC800),
+                    foregroundColor: Colors.black,
+                  )
+                : null,
+          ),
+          OutlinedButton.icon(
+            key: const Key('logoPartsResetButton'),
+            onPressed: parts.isEmpty || _partsBusy ? null : _resetLogoParts,
+            icon: const Icon(Icons.restart_alt, size: 18),
+            label: const Text('Saare saaf (Reset)'),
+          ),
+        ],
+      ),
+      const _NsSection('part-hisay-count', 'Count', Icons.format_list_numbered),
+      // MANUAL COUNT (v1.33.0): the user picks how many
+      // parts the logo should have — auto-detect proposes,
+      // the user disposes. Fewer merges the closest pair,
+      // more splits the biggest part. Works on the
+      // suggested parts AND on hand-drawn boxes.
+      Row(
+        children: [
+          const Text(
+            'Parts:',
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          ),
+          IconButton(
+            key: const Key('logoPartsCountMinus'),
+            icon: const Icon(Icons.remove, size: 18),
+            tooltip: 'Fewer parts (merge closest)',
+            onPressed: parts.isEmpty || parts.length <= 1
+                ? null
+                : () => _setLogoPartsCount(preset, parts.length - 1),
+          ),
+          Text(
+            '${parts.length}',
+            key: const Key('logoPartsCountLabel'),
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+          ),
+          IconButton(
+            key: const Key('logoPartsCountPlus'),
+            icon: const Icon(Icons.add, size: 18),
+            tooltip: 'More parts (split biggest)',
+            onPressed: parts.isEmpty || parts.length >= 12
+                ? null
+                : () => _setLogoPartsCount(preset, parts.length + 1),
+          ),
+          const Expanded(
+            child: Text(
+              'Auto-detect proposes — set the count yourself.',
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+          ),
+        ],
+      ),
+      // ANIMATION MODE (2026-11-30): AFTER the parts are
+      // set, the user chooses how the logo animates — the
+      // whole logo as the 3D cube, or from the front with
+      // the parts turning one by one (each part flipping
+      // up/down in its own turn). Only when parts exist.
+      if (parts.isNotEmpty) ...[
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            const Text(
+              'Animation:',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(width: 8),
+            // The chips flow inside the Expanded, so the row
+            // never overflows on a narrow phone. Three
+            // choices: Cube (whole logo as the cube), Front
+            // (parts one by one, up/down), Ek saath (all
+            // parts on their own settings at once — the
+            // Builds 1–3 animation).
+            Expanded(
+              child: Wrap(
+                spacing: 6,
+                children: [
+                  for (final (mode, label, key) in <(String, String, String)>[
+                    (kLogoAnimModeCube, 'Cube', 'logoAnimModeCube'),
+                    (kLogoAnimModeFront, 'Front', 'logoAnimModeFront'),
+                    (kLogoAnimModeAll, 'Ek saath', 'logoAnimModeAll'),
+                  ])
+                    ChoiceChip(
+                      key: Key(key),
+                      visualDensity: VisualDensity.compact,
+                      label: Text(label),
+                      selected: preset.logoPartsScene.animationMode == mode,
+                      onSelected: (_) => setState(
+                        () => preset.logoPartsScene = preset.logoPartsScene
+                            .copyWith(animationMode: mode),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 2),
+        const Text(
+          'Cube: poora logo cube ki tarah ghoome. Front: logo '
+          'saamne rahe, har hissa ek ek kar ke upar/neeche ghoome. '
+          'Ek saath: sab hissay ek saath apni apni setting par '
+          'ghoomein (purana style).',
+          style: TextStyle(fontSize: 12, color: Colors.grey),
+        ),
+      ],
+      const _NsSection('part-hisay-help', 'Help', Icons.help_outline),
+      Text(
+        _partsDrawMode
+            ? 'Preview par ungli ghaseet kar box banayein — chorhte hi '
+                  'will become a part.'
+            : 'Tap a part on the preview to choose it. Drag the box '
+                  'to move it, drag its corner to resize it.',
+        style: const TextStyle(fontSize: 12, color: Colors.grey),
+      ),
+      if (parts.isEmpty)
+        const Padding(
+          padding: EdgeInsets.only(top: 8),
+          child: Text(
+            'No part yet.',
+            style: TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+        )
+      else ...[
+        const SizedBox(height: 8),
+        for (var i = 0; i < parts.length; i++)
+          _logoPartListRow(preset, i, selected: i == selIdx),
+        const SizedBox(height: 4),
+        // --- Chune huay hisay ke tools (Options 9–13) ---
+        const Text(
+          'Fix the chosen part:',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 6),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
             OutlinedButton.icon(
-              key: const Key('logoPartsProposeButton'),
-              onPressed: _partsBusy ? null : _proposeLogoParts,
-              icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+              key: const Key('logoPartIsolateToggle'),
+              onPressed: selIdx < 0
+                  ? null
+                  : () => setState(() {
+                      _isolatePartId = _isolatePartId == parts[selIdx].id
+                          ? null
+                          : parts[selIdx].id;
+                    }),
+              icon: const Icon(Icons.center_focus_strong, size: 16),
               label: Text(
-                _partsBusy
-                    ? 'Suggesting…'
-                    : parts.isEmpty
-                        ? 'Suggest parts automatically'
-                        : 'Suggest again',
+                selIdx >= 0 && _isolatePartId == parts[selIdx].id
+                    ? 'Isolate band'
+                    : 'Only this part (Isolate)',
               ),
-            ),
-            OutlinedButton.icon(
-              key: const Key('logoPartsDrawButton'),
-              onPressed: () =>
-                  setState(() => _partsDrawMode = !_partsDrawMode),
-              icon: const Icon(Icons.crop_free, size: 18),
-              label: Text(_partsDrawMode ? 'Box banana band' : 'Create new box'),
-              style: _partsDrawMode
+              style: selIdx >= 0 && _isolatePartId == parts[selIdx].id
                   ? OutlinedButton.styleFrom(
                       backgroundColor: const Color(0xFFFFC800),
                       foregroundColor: Colors.black,
@@ -7228,210 +7796,52 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                   : null,
             ),
             OutlinedButton.icon(
-              key: const Key('logoPartsResetButton'),
-              onPressed: parts.isEmpty || _partsBusy ? null : _resetLogoParts,
-              icon: const Icon(Icons.restart_alt, size: 18),
-              label: const Text('Saare saaf (Reset)'),
+              key: const Key('logoPartMergeButton'),
+              onPressed: parts.length < 2
+                  ? null
+                  : () => _mergeSelectedPart(preset),
+              icon: const Icon(Icons.merge_type, size: 16),
+              label: const Text('Join the neighbour (Merge)'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('logoPartSplitButton'),
+              onPressed: selIdx < 0 ? null : () => _splitSelectedPart(preset),
+              icon: const Icon(Icons.vertical_split, size: 16),
+              label: const Text('Do hisay (Split)'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('logoPartRenameButton'),
+              onPressed: selIdx < 0 ? null : () => _renameSelectedPart(preset),
+              icon: const Icon(Icons.drive_file_rename_outline, size: 16),
+              label: const Text('Naam badlein'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('logoPartDeleteButton'),
+              onPressed: selIdx < 0 ? null : () => _deleteSelectedPart(preset),
+              icon: const Icon(Icons.delete_outline, size: 16),
+              label: const Text('Delete part'),
             ),
           ],
         ),
-        const SizedBox(height: 6),
-        // MANUAL COUNT (v1.33.0): the user picks how many
-        // parts the logo should have — auto-detect proposes,
-        // the user disposes. Fewer merges the closest pair,
-        // more splits the biggest part. Works on the
-        // suggested parts AND on hand-drawn boxes.
-        Row(
-          children: [
-            const Text(
-              'Parts:',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-            ),
-            IconButton(
-              key: const Key('logoPartsCountMinus'),
-              icon: const Icon(Icons.remove, size: 18),
-              tooltip: 'Fewer parts (merge closest)',
-              onPressed: parts.isEmpty || parts.length <= 1
-                  ? null
-                  : () => _setLogoPartsCount(preset, parts.length - 1),
-            ),
-            Text(
-              '${parts.length}',
-              key: const Key('logoPartsCountLabel'),
-              style: const TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            IconButton(
-              key: const Key('logoPartsCountPlus'),
-              icon: const Icon(Icons.add, size: 18),
-              tooltip: 'More parts (split biggest)',
-              onPressed: parts.isEmpty || parts.length >= 12
-                  ? null
-                  : () => _setLogoPartsCount(preset, parts.length + 1),
-            ),
-            const Expanded(
-              child: Text(
-                'Auto-detect proposes — set the count yourself.',
-                style: TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-            ),
-          ],
+        const SizedBox(height: 4),
+        const Text(
+          'Merge = the chosen part and the neighbouring box become one element. '
+          'become. Split = the box is cut left-right into two parts. '
+          'it is. Deleting a part does nothing to the original logo.',
+          style: TextStyle(fontSize: 12, color: Colors.grey),
         ),
-        const SizedBox(height: 6),
-        // ANIMATION MODE (2026-11-30): AFTER the parts are
-        // set, the user chooses how the logo animates — the
-        // whole logo as the 3D cube, or from the front with
-        // the parts turning one by one (each part flipping
-        // up/down in its own turn). Only when parts exist.
-        if (parts.isNotEmpty) ...[
-          Row(
-            children: [
-              const Text(
-                'Animation:',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(width: 8),
-              // The chips flow inside the Expanded, so the row
-              // never overflows on a narrow phone. Three
-              // choices: Cube (whole logo as the cube), Front
-              // (parts one by one, up/down), Ek saath (all
-              // parts on their own settings at once — the
-              // Builds 1–3 animation).
-              Expanded(
-                child: Wrap(
-                  spacing: 6,
-                  children: [
-                    for (final (mode, label, key)
-                        in <(String, String, String)>[
-                      (kLogoAnimModeCube, 'Cube', 'logoAnimModeCube'),
-                      (kLogoAnimModeFront, 'Front', 'logoAnimModeFront'),
-                      (kLogoAnimModeAll, 'Ek saath', 'logoAnimModeAll'),
-                    ])
-                      ChoiceChip(
-                        key: Key(key),
-                        visualDensity: VisualDensity.compact,
-                        label: Text(label),
-                        selected:
-                            preset.logoPartsScene.animationMode == mode,
-                        onSelected: (_) => setState(
-                          () => preset.logoPartsScene = preset.logoPartsScene
-                              .copyWith(animationMode: mode),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 2),
-          const Text(
-            'Cube: poora logo cube ki tarah ghoome. Front: logo '
-            'saamne rahe, har hissa ek ek kar ke upar/neeche ghoome. '
-            'Ek saath: sab hissay ek saath apni apni setting par '
-            'ghoomein (purana style).',
-            style: TextStyle(fontSize: 12, color: Colors.grey),
-          ),
-          const SizedBox(height: 6),
-        ],
-        Text(
-          _partsDrawMode
-              ? 'Preview par ungli ghaseet kar box banayein — chorhte hi '
-                  'will become a part.'
-              : 'Tap a part on the preview to choose it. Drag the chosen '
-                  'box to move it, drag its corner (bottom-right) '
-                  'to change the size. The suggestion is only a start — '
-                  'you can fix every box yourself.',
-          style: const TextStyle(fontSize: 12, color: Colors.grey),
-        ),
-        const SizedBox(height: 8),
-        if (parts.isEmpty)
-          const Text(
-            'No part yet.',
-            style: TextStyle(fontSize: 12, color: Colors.grey),
-          )
-        else ...[
-          for (var i = 0; i < parts.length; i++)
-            _logoPartListRow(preset, i, selected: i == selIdx),
-          const SizedBox(height: 4),
-          // --- Chune huay hisay ke tools (Options 9–13) ---
-          const Text(
-            'Fix the chosen part:',
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                key: const Key('logoPartIsolateToggle'),
-                onPressed: selIdx < 0
-                    ? null
-                    : () => setState(() {
-                          _isolatePartId =
-                              _isolatePartId == parts[selIdx].id
-                                  ? null
-                                  : parts[selIdx].id;
-                        }),
-                icon: const Icon(Icons.center_focus_strong, size: 16),
-                label: Text(
-                  selIdx >= 0 && _isolatePartId == parts[selIdx].id
-                      ? 'Isolate band'
-                      : 'Only this part (Isolate)',
-                ),
-                style: selIdx >= 0 && _isolatePartId == parts[selIdx].id
-                    ? OutlinedButton.styleFrom(
-                        backgroundColor: const Color(0xFFFFC800),
-                        foregroundColor: Colors.black,
-                      )
-                    : null,
-              ),
-              OutlinedButton.icon(
-                key: const Key('logoPartMergeButton'),
-                onPressed:
-                    parts.length < 2 ? null : () => _mergeSelectedPart(preset),
-                icon: const Icon(Icons.merge_type, size: 16),
-                label: const Text('Join the neighbour (Merge)'),
-              ),
-              OutlinedButton.icon(
-                key: const Key('logoPartSplitButton'),
-                onPressed: selIdx < 0 ? null : () => _splitSelectedPart(preset),
-                icon: const Icon(Icons.vertical_split, size: 16),
-                label: const Text('Do hisay (Split)'),
-              ),
-              OutlinedButton.icon(
-                key: const Key('logoPartRenameButton'),
-                onPressed:
-                    selIdx < 0 ? null : () => _renameSelectedPart(preset),
-                icon: const Icon(Icons.drive_file_rename_outline, size: 16),
-                label: const Text('Naam badlein'),
-              ),
-              OutlinedButton.icon(
-                key: const Key('logoPartDeleteButton'),
-                onPressed: selIdx < 0 ? null : () => _deleteSelectedPart(preset),
-                icon: const Icon(Icons.delete_outline, size: 16),
-                label: const Text('Delete part'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Merge = the chosen part and the neighbouring box become one element. '
-            'become. Split = the box is cut left-right into two parts. '
-            'it is. Deleting a part does nothing to the original logo.',
-            style: TextStyle(fontSize: 12, color: Colors.grey),
-          ),
-        ],
       ],
-    );
+    ];
   }
 
   /// One part's row in the Hisay list: live preview, name,
   /// tap-to-select, layer up/down (list order = layer order —
   /// pehla sab se peeche, aakhri sab se upar).
-  Widget _logoPartListRow(ChannelPreset preset, int i, {required bool selected}) {
+  Widget _logoPartListRow(
+    ChannelPreset preset,
+    int i, {
+    required bool selected,
+  }) {
     final part = preset.logoParts[i];
     final last = preset.logoParts.length - 1;
     return Container(
@@ -7483,12 +7893,12 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             onPressed: i == 0
                 ? null
                 : () => setState(() {
-                      final list = [...preset.logoParts];
-                      final tmp = list[i - 1];
-                      list[i - 1] = list[i];
-                      list[i] = tmp;
-                      preset.logoParts = list;
-                    }),
+                    final list = [...preset.logoParts];
+                    final tmp = list[i - 1];
+                    list[i - 1] = list[i];
+                    list[i] = tmp;
+                    preset.logoParts = list;
+                  }),
           ),
           IconButton(
             key: Key('logoPartLayerUp-$i'),
@@ -7497,12 +7907,12 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             onPressed: i == last
                 ? null
                 : () => setState(() {
-                      final list = [...preset.logoParts];
-                      final tmp = list[i + 1];
-                      list[i + 1] = list[i];
-                      list[i] = tmp;
-                      preset.logoParts = list;
-                    }),
+                    final list = [...preset.logoParts];
+                    final tmp = list[i + 1];
+                    list[i + 1] = list[i];
+                    list[i] = tmp;
+                    preset.logoParts = list;
+                  }),
           ),
         ],
       ),
@@ -7627,11 +8037,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                   min: 10,
                   max: 60,
                   divisions: 10,
-                  onChanged: (v) => _updatePartAt(
-                    preset,
-                    i,
-                    (e) => e.copyWith(swingDeg: v),
-                  ),
+                  onChanged: (v) =>
+                      _updatePartAt(preset, i, (e) => e.copyWith(swingDeg: v)),
                 ),
               ),
             ],
@@ -7702,11 +8109,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                   key: Key('logoPartSpeed-$i-${s.toInt()}'),
                   label: Text('${s.toInt()}s'),
                   selected: part.speedSec == s,
-                  onSelected: (_) => _updatePartAt(
-                    preset,
-                    i,
-                    (e) => e.copyWith(speedSec: s),
-                  ),
+                  onSelected: (_) =>
+                      _updatePartAt(preset, i, (e) => e.copyWith(speedSec: s)),
                 ),
                 const SizedBox(width: 6),
               ],
@@ -7818,8 +8222,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                             decoration: BoxDecoration(
                               color: const Color(0xFFFFC800),
                               shape: BoxShape.circle,
-                              border:
-                                  Border.all(color: Colors.black, width: 2),
+                              border: Border.all(color: Colors.black, width: 2),
                             ),
                           ),
                         ),
@@ -7846,10 +8249,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                     onPressed: part.pivotDx == 0 && part.pivotDy == 0
                         ? null
                         : () => _updatePartAt(
-                              preset,
-                              i,
-                              (e) => e.copyWith(pivotDx: 0, pivotDy: 0),
-                            ),
+                            preset,
+                            i,
+                            (e) => e.copyWith(pivotDx: 0, pivotDy: 0),
+                          ),
                     child: const Text('Back to centre'),
                   ),
                 ],
@@ -7891,8 +8294,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               OutlinedButton.icon(
                 key: Key('logoPartAnimPaste-$i'),
                 onPressed: () {
-                  final source = preset.logoParts
-                      .firstWhere((e) => e.id == _copiedPartAnimId);
+                  final source = preset.logoParts.firstWhere(
+                    (e) => e.id == _copiedPartAnimId,
+                  );
                   _updatePartAt(
                     preset,
                     i,
@@ -7956,9 +8360,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             ),
             OutlinedButton.icon(
               key: const Key('logoPartsSyncButton'),
-              onPressed: () => setState(
-                () => preset.logoParts = syncLogoPartDelays(parts),
-              ),
+              onPressed: () =>
+                  setState(() => preset.logoParts = syncLogoPartDelays(parts)),
               icon: const Icon(Icons.groups, size: 16),
               label: const Text('All together (Sync)'),
             ),
@@ -7986,8 +8389,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                   label: Text(label),
                   selected: preset.logoPartsScene.easing == id,
                   onSelected: (_) => setState(
-                    () => preset.logoPartsScene =
-                        preset.logoPartsScene.copyWith(easing: id),
+                    () => preset.logoPartsScene = preset.logoPartsScene
+                        .copyWith(easing: id),
                   ),
                 ),
             ],
@@ -8014,11 +8417,13 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 for (final v in delays) ...[
                   ChoiceChip(
                     key: Key('logoPartDelay-$i-${(v * 10).round()}'),
-                    label: Text(v == 0
-                        ? 'Instant'
-                        : v == v.roundToDouble()
-                            ? '${v.toInt()}s'
-                            : '${v}s'),
+                    label: Text(
+                      v == 0
+                          ? 'Instant'
+                          : v == v.roundToDouble()
+                          ? '${v.toInt()}s'
+                          : '${v}s',
+                    ),
                     selected: parts[i].delaySec == v,
                     onSelected: (_) => _updatePartAt(
                       preset,
@@ -8048,11 +8453,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                   key: Key('logoPartEasing-$i-$id'),
                   label: Text(label),
                   selected: parts[i].easing == id,
-                  onSelected: (_) => _updatePartAt(
-                    preset,
-                    i,
-                    (e) => e.copyWith(easing: id),
-                  ),
+                  onSelected: (_) =>
+                      _updatePartAt(preset, i, (e) => e.copyWith(easing: id)),
                 ),
                 const SizedBox(width: 6),
               ],
@@ -8077,7 +8479,12 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// par koi asar nahi). Glow hison wale logo ke peeche
   /// lagta hai (bina hison ke logo cube par chalta hai —
   /// wahan glow nahi hota).
-  Widget _partsGlowTab(ChannelPreset preset) {
+  /// Dock tab 5 — GLOW: the glow layer, the light sweep, the
+  /// base plate and the preview background.
+  /// §10 Item A (P4): split into Glow (on/off + what it is)
+  /// / Colour / Level (intensity + spread + movement) /
+  /// Sweep / Base / Preview bg — the tab was 820 px.
+  List<Widget> _partsGlowTab(ChannelPreset preset) {
     final scene = preset.logoPartsScene;
     void setScene(LogoPartsScene next) =>
         setState(() => preset.logoPartsScene = next);
@@ -8089,252 +8496,246 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       ('Jamni', 0xFF8E24AA),
       ('Ferozi', 0xFF00BCD4),
     ];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            const Expanded(
-              child: Text(
-                'Glow — shine behind the logo',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-              ),
+    return [
+      Row(
+        children: [
+          const Expanded(
+            child: Text(
+              'Glow — shine behind the logo',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
             ),
-            Switch(
-              key: const Key('logoGlowOn'),
-              value: scene.glowOn,
-              onChanged: (v) => setScene(scene.copyWith(glowOn: v)),
-            ),
-          ],
-        ),
-        const Text(
-          'The glow is not cut from the picture — the app blurs the logo\'s shape '
-          'and makes a glowing layer behind it, '
-          'just like channel logos.',
-          style: TextStyle(fontSize: 12, color: Colors.grey),
-        ),
-        if (preset.logoParts.isEmpty) ...[
-          const SizedBox(height: 6),
-          const Text(
-            'Note: the glow applies behind a logo with parts — first '
-            'Create parts from the Parts tab; then the settings here '
-            'will run with them (and will also be saved with them).',
-            style: TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+          Switch(
+            key: const Key('logoGlowOn'),
+            value: scene.glowOn,
+            onChanged: (v) => setScene(scene.copyWith(glowOn: v)),
           ),
         ],
-        if (scene.glowOn) ...[
-          const SizedBox(height: 8),
-          const Text('Glow colour:', style: TextStyle(fontSize: 12)),
-          const SizedBox(height: 4),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                ChoiceChip(
-                  key: const Key('logoGlowColor-auto'),
-                  label: const Text('Auto (logo colour)'),
-                  selected: scene.glowColorArgb == null,
-                  onSelected: (_) =>
-                      setScene(scene.copyWith(clearGlowColor: true)),
-                ),
-                const SizedBox(width: 6),
-                for (final (name, argb) in swatches) ...[
-                  ChoiceChip(
-                    key: Key('logoGlowColor-$argb'),
-                    label: Text(name),
-                    selected: scene.glowColorArgb == argb,
-                    onSelected: (_) =>
-                        setScene(scene.copyWith(glowColorArgb: argb)),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                OutlinedButton(
-                  key: const Key('logoGlowColorCustom'),
-                  onPressed: () async {
-                    final picked = await _pickGlowColor(
-                      scene.glowColorArgb ?? 0xFFFFC800,
-                    );
-                    if (picked != null) {
-                      setScene(scene.copyWith(glowColorArgb: picked));
-                    }
-                  },
-                  child: const Text('Your colour…'),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Text(
-                'Shadeed: ${(scene.glowIntensity * 100).round()}%',
-                style: const TextStyle(fontSize: 12),
-              ),
-              Expanded(
-                child: Slider(
-                  key: const Key('logoGlowIntensity'),
-                  value: scene.glowIntensity,
-                  min: 0.1,
-                  max: 1,
-                  divisions: 18,
-                  onChanged: (v) =>
-                      setScene(scene.copyWith(glowIntensity: v)),
-                ),
-              ),
-            ],
-          ),
-          Row(
-            children: [
-              Text(
-                'Phailao: ${(scene.glowSpread * 100).round()}%',
-                style: const TextStyle(fontSize: 12),
-              ),
-              Expanded(
-                child: Slider(
-                  key: const Key('logoGlowSpread'),
-                  value: scene.glowSpread,
-                  min: 0,
-                  max: 1,
-                  divisions: 20,
-                  onChanged: (v) => setScene(scene.copyWith(glowSpread: v)),
-                ),
-              ),
-            ],
-          ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                const Text('Movement:', style: TextStyle(fontSize: 12)),
-                const SizedBox(width: 6),
-                for (final (id, label) in const [
-                  (kLogoGlowMotionStatic, 'Sabit'),
-                  (kLogoGlowMotionPulse, 'Pulse (saans)'),
-                  (kLogoGlowMotionSpin, 'Aahista ghoomti'),
-                ]) ...[
-                  ChoiceChip(
-                    key: Key('logoGlowMotion-$id'),
-                    label: Text(label),
-                    selected: scene.glowMotion == id,
-                    onSelected: (_) =>
-                        setScene(scene.copyWith(glowMotion: id)),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-              ],
-            ),
-          ),
-        ],
-        const SizedBox(height: 12),
-        // --- ROSHNI KI LEHAR (Option 34, Build 3): poore
-        // logo ke upar se guzarti chamak ki lehar — channel
-        // idents ki pehchan. Glow se alag hai: ye lehar logo
-        // ki shakal ke ANDAR hi chamakti hai. ---
-        Row(
-          children: [
-            const Expanded(
-              child: Text(
-                'Light Sweep',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-              ),
-            ),
-            Switch(
-              key: const Key('logoSweepOn'),
-              value: scene.sweepOn,
-              onChanged: (v) => setScene(scene.copyWith(sweepOn: v)),
-            ),
-          ],
-        ),
+      ),
+      const Text(
+        'The app blurs the logo\'s shape into a glowing '
+        'layer behind it, just like channel logos.',
+        style: TextStyle(fontSize: 12, color: Colors.grey),
+      ),
+      if (preset.logoParts.isEmpty) ...[
+        const _NsSection('part-glow-note', 'Note', Icons.info_outline),
         const Text(
-          'A wave of shine keeps passing over the whole logo '
-          'stays — just like TV channel idents. '
-          'The wave shines only on the logo\'s shape, not outside.',
-          style: TextStyle(fontSize: 12, color: Colors.grey),
-        ),
-        if (scene.sweepOn)
-          Row(
-            children: [
-              Text(
-                'Wave speed: ${(scene.sweepSpeed * 100).round()}%',
-                style: const TextStyle(fontSize: 12),
-              ),
-              Expanded(
-                child: Slider(
-                  key: const Key('logoSweepSpeed'),
-                  value: scene.sweepSpeed,
-                  min: 0,
-                  max: 1,
-                  divisions: 10,
-                  onChanged: (v) => setScene(scene.copyWith(sweepSpeed: v)),
-                ),
-              ),
-            ],
-          ),
-        const SizedBox(height: 12),
-        const Text(
-          'Bottom plate (Base):',
-          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 4),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              for (final (id, label) in const [
-                (kLogoPartsBaseCut, 'Cut-out base'),
-                (kLogoPartsBaseNone, 'No base'),
-                (kLogoPartsBaseGhost, 'Full logo below'),
-              ]) ...[
-                ChoiceChip(
-                  key: Key('logoPartsBase-$id'),
-                  label: Text(label),
-                  selected: scene.baseMode == id,
-                  onSelected: (_) => setScene(scene.copyWith(baseMode: id)),
-                ),
-                const SizedBox(width: 6),
-              ],
-            ],
-          ),
-        ),
-        const Text(
-          'Cut-out base: when a rotating part lifts, the video behind '
-          'video shows. Full logo below (ghost): the original logo stays fixed '
-          'stays below and the parts rotate above it — a double effect.',
-          style: TextStyle(fontSize: 12, color: Colors.grey),
-        ),
-        const SizedBox(height: 12),
-        const Text(
-          'Preview ka pas-manzar:',
-          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 4),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              for (final (id, label) in const [
-                ('checker', 'Checker'),
-                ('green', 'Green'),
-                ('black', 'Kala'),
-              ]) ...[
-                ChoiceChip(
-                  key: Key('logoPartsPreviewBg-$id'),
-                  label: Text(label),
-                  selected: _partsPreviewBg == id,
-                  onSelected: (_) => setState(() => _partsPreviewBg = id),
-                ),
-                const SizedBox(width: 6),
-              ],
-            ],
-          ),
-        ),
-        const Text(
-          'This is only for the preview — no effect on the export. '
-          'On Checker, the logo\'s real state (empty areas) shows clearly.',
+          'Note: the glow applies behind a logo with parts — first '
+          'Create parts from the Parts tab; then the settings here '
+          'will run with them (and will also be saved with them).',
           style: TextStyle(fontSize: 12, color: Colors.grey),
         ),
       ],
-    );
+      if (scene.glowOn) ...[
+        const _NsSection('part-glow-color', 'Colour', Icons.palette_outlined),
+        const Text('Glow colour:', style: TextStyle(fontSize: 12)),
+        const SizedBox(height: 4),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              ChoiceChip(
+                key: const Key('logoGlowColor-auto'),
+                label: const Text('Auto (logo colour)'),
+                selected: scene.glowColorArgb == null,
+                onSelected: (_) =>
+                    setScene(scene.copyWith(clearGlowColor: true)),
+              ),
+              const SizedBox(width: 6),
+              for (final (name, argb) in swatches) ...[
+                ChoiceChip(
+                  key: Key('logoGlowColor-$argb'),
+                  label: Text(name),
+                  selected: scene.glowColorArgb == argb,
+                  onSelected: (_) =>
+                      setScene(scene.copyWith(glowColorArgb: argb)),
+                ),
+                const SizedBox(width: 6),
+              ],
+              OutlinedButton(
+                key: const Key('logoGlowColorCustom'),
+                onPressed: () async {
+                  final picked = await _pickGlowColor(
+                    scene.glowColorArgb ?? 0xFFFFC800,
+                  );
+                  if (picked != null) {
+                    setScene(scene.copyWith(glowColorArgb: picked));
+                  }
+                },
+                child: const Text('Your colour…'),
+              ),
+            ],
+          ),
+        ),
+        const _NsSection('part-glow-level', 'Level', Icons.tune),
+        Row(
+          children: [
+            Text(
+              'Shadeed: ${(scene.glowIntensity * 100).round()}%',
+              style: const TextStyle(fontSize: 12),
+            ),
+            Expanded(
+              child: Slider(
+                key: const Key('logoGlowIntensity'),
+                value: scene.glowIntensity,
+                min: 0.1,
+                max: 1,
+                divisions: 18,
+                onChanged: (v) => setScene(scene.copyWith(glowIntensity: v)),
+              ),
+            ),
+          ],
+        ),
+        Row(
+          children: [
+            Text(
+              'Phailao: ${(scene.glowSpread * 100).round()}%',
+              style: const TextStyle(fontSize: 12),
+            ),
+            Expanded(
+              child: Slider(
+                key: const Key('logoGlowSpread'),
+                value: scene.glowSpread,
+                min: 0,
+                max: 1,
+                divisions: 20,
+                onChanged: (v) => setScene(scene.copyWith(glowSpread: v)),
+              ),
+            ),
+          ],
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              const Text('Movement:', style: TextStyle(fontSize: 12)),
+              const SizedBox(width: 6),
+              for (final (id, label) in const [
+                (kLogoGlowMotionStatic, 'Sabit'),
+                (kLogoGlowMotionPulse, 'Pulse (saans)'),
+                (kLogoGlowMotionSpin, 'Aahista ghoomti'),
+              ]) ...[
+                ChoiceChip(
+                  key: Key('logoGlowMotion-$id'),
+                  label: Text(label),
+                  selected: scene.glowMotion == id,
+                  onSelected: (_) => setScene(scene.copyWith(glowMotion: id)),
+                ),
+                const SizedBox(width: 6),
+              ],
+            ],
+          ),
+        ),
+      ],
+      const _NsSection('part-glow-sweep', 'Sweep', Icons.auto_awesome),
+      // --- ROSHNI KI LEHAR (Option 34, Build 3): poore
+      // logo ke upar se guzarti chamak ki lehar — channel
+      // idents ki pehchan. Glow se alag hai: ye lehar logo
+      // ki shakal ke ANDAR hi chamakti hai. ---
+      Row(
+        children: [
+          const Expanded(
+            child: Text(
+              'Light Sweep',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ),
+          Switch(
+            key: const Key('logoSweepOn'),
+            value: scene.sweepOn,
+            onChanged: (v) => setScene(scene.copyWith(sweepOn: v)),
+          ),
+        ],
+      ),
+      const Text(
+        'A wave of shine keeps passing over the whole logo '
+        'stays — just like TV channel idents. '
+        'The wave shines only on the logo\'s shape, not outside.',
+        style: TextStyle(fontSize: 12, color: Colors.grey),
+      ),
+      if (scene.sweepOn)
+        Row(
+          children: [
+            Text(
+              'Wave speed: ${(scene.sweepSpeed * 100).round()}%',
+              style: const TextStyle(fontSize: 12),
+            ),
+            Expanded(
+              child: Slider(
+                key: const Key('logoSweepSpeed'),
+                value: scene.sweepSpeed,
+                min: 0,
+                max: 1,
+                divisions: 10,
+                onChanged: (v) => setScene(scene.copyWith(sweepSpeed: v)),
+              ),
+            ),
+          ],
+        ),
+      const _NsSection('part-glow-base', 'Base', Icons.layers_outlined),
+      const Text(
+        'Bottom plate (Base):',
+        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+      ),
+      const SizedBox(height: 4),
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (final (id, label) in const [
+              (kLogoPartsBaseCut, 'Cut-out base'),
+              (kLogoPartsBaseNone, 'No base'),
+              (kLogoPartsBaseGhost, 'Full logo below'),
+            ]) ...[
+              ChoiceChip(
+                key: Key('logoPartsBase-$id'),
+                label: Text(label),
+                selected: scene.baseMode == id,
+                onSelected: (_) => setScene(scene.copyWith(baseMode: id)),
+              ),
+              const SizedBox(width: 6),
+            ],
+          ],
+        ),
+      ),
+      const Text(
+        'Cut-out base: when a part lifts, the video behind '
+        'shows. Ghost: the original logo stays fixed below '
+        'and the parts rotate above it.',
+        style: TextStyle(fontSize: 12, color: Colors.grey),
+      ),
+      const _NsSection('part-glow-bg', 'Preview bg', Icons.image_outlined),
+      const Text(
+        'Preview ka pas-manzar:',
+        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+      ),
+      const SizedBox(height: 4),
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (final (id, label) in const [
+              ('checker', 'Checker'),
+              ('green', 'Green'),
+              ('black', 'Kala'),
+            ]) ...[
+              ChoiceChip(
+                key: Key('logoPartsPreviewBg-$id'),
+                label: Text(label),
+                selected: _partsPreviewBg == id,
+                onSelected: (_) => setState(() => _partsPreviewBg = id),
+              ),
+              const SizedBox(width: 6),
+            ],
+          ],
+        ),
+      ),
+      const Text(
+        'This is only for the preview — no effect on the export. '
+        'On Checker, the logo\'s real state (empty areas) shows clearly.',
+        style: TextStyle(fontSize: 12, color: Colors.grey),
+      ),
+    ];
   }
 
   /// The custom glow colour picker: three RGB sliders in a
@@ -8349,25 +8750,24 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) {
           final argb = (0xFF << 24) | (r << 16) | (g << 8) | b;
-          Widget channel(String label, int value, ValueChanged<int> set) =>
-              Row(
-                children: [
-                  SizedBox(width: 28, child: Text(label)),
-                  Expanded(
-                    child: Slider(
-                      value: value.toDouble(),
-                      min: 0,
-                      max: 255,
-                      divisions: 255,
-                      onChanged: (v) => setLocal(() => set(v.round())),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 30,
-                    child: Text('$value', textAlign: TextAlign.right),
-                  ),
-                ],
-              );
+          Widget channel(String label, int value, ValueChanged<int> set) => Row(
+            children: [
+              SizedBox(width: 28, child: Text(label)),
+              Expanded(
+                child: Slider(
+                  value: value.toDouble(),
+                  min: 0,
+                  max: 255,
+                  divisions: 255,
+                  onChanged: (v) => setLocal(() => set(v.round())),
+                ),
+              ),
+              SizedBox(
+                width: 30,
+                child: Text('$value', textAlign: TextAlign.right),
+              ),
+            ],
+          );
           return AlertDialog(
             title: const Text('The glow\'s own colour'),
             content: Column(
@@ -8406,67 +8806,74 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
 
   /// Dock tab 6 — SAVE: the paid save, exactly the flow that
   /// was here before (300 coins / 7 days, remote-priced).
-  Widget _partsSaveTab(
+  /// §10 Item A (P4): split into Save (status + button) and
+  /// Export size — the tab was 376 px.
+  List<Widget> _partsSaveTab(
     ChannelPreset preset,
     LogoPartsSaveState saveState,
     bool savedCurrent,
     int now,
   ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          saveState == LogoPartsSaveState.active
-              ? (savedCurrent
+    return [
+      Text(
+        saveState == LogoPartsSaveState.active
+            ? (savedCurrent
                   ? 'Saved — ${logoPartsSaveDaysLeft(preset.logoPartsSavedAtMs, now)} days remaining.'
                   : 'The settings have changed from the saved ones — saving again will cost ${PricingService.coinsOr(PricingService.keyLogoPartsSave, kLogoPartsSavePriceCoins)} coins.')
-              : 'These settings are only for this session. If you save them, they stay safe for 7 days — after that they end and you will have to create them again.',
-          style: const TextStyle(fontSize: 12, color: Colors.grey),
-        ),
-        const SizedBox(height: 6),
-        OutlinedButton.icon(
-          key: const Key('logoPartsSaveButton'),
-          onPressed: _partsBusy || preset.logoParts.isEmpty
-              ? null
-              : _saveLogoParts,
-          icon: const Icon(Icons.save_outlined, size: 18),
-          label: Text(_logoPartsSaveButtonLabel()),
-        ),
-        const SizedBox(height: 12),
-        // --- EXPORT SIZE (Option 39, Build 3): green-screen
-        // (Permanent Logo) export ke frames kitne bare hon.
-        // Default 512 wahi hai jo hamesha tha. ---
-        const Text(
-          'Export size (green-screen export ke frames):',
-          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 4),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
+            : 'These settings are only for this session. If you save them, they stay safe for 7 days — after that they end and you will have to create them again.',
+        style: const TextStyle(fontSize: 12, color: Colors.grey),
+      ),
+      const SizedBox(height: 6),
+      OutlinedButton.icon(
+        key: const Key('logoPartsSaveButton'),
+        onPressed: _partsBusy || preset.logoParts.isEmpty
+            ? null
+            : _saveLogoParts,
+        icon: const Icon(Icons.save_outlined, size: 18),
+        label: Text(_logoPartsSaveButtonLabel()),
+      ),
+      const _NsSection(
+        'part-save-size',
+        'Export size',
+        Icons.photo_size_select_large,
+      ),
+      // --- EXPORT SIZE (Option 39, Build 3): green-screen
+      // (Permanent Logo) export ke frames kitne bare hon.
+      // Default 512 wahi hai jo hamesha tha. ---
+      const Text(
+        'Export size (green-screen export ke frames):',
+        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+      ),
+      const SizedBox(height: 4),
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
           children: [
             for (final (size, label) in const [
               (kLogoPartsExportSizeDefault, '512 — Light'),
               (kLogoPartsExportSizeLarge, '1024 — Saaf'),
-            ])
+            ]) ...[
               ChoiceChip(
                 key: Key('logoExportSize-$size'),
                 label: Text(label),
                 selected: preset.logoPartsScene.exportSize == size,
                 onSelected: (_) => setState(
-                  () => preset.logoPartsScene =
-                      preset.logoPartsScene.copyWith(exportSize: size),
+                  () => preset.logoPartsScene = preset.logoPartsScene.copyWith(
+                    exportSize: size,
+                  ),
                 ),
               ),
+              const SizedBox(width: 6),
+            ],
           ],
         ),
-        const Text(
-          'At 1024 the frames are clearer but the export '
-          'is a bit heavy; 512 is light and fast.',
-          style: TextStyle(fontSize: 12, color: Colors.grey),
-        ),
-      ],
-    );
+      ),
+      const Text(
+        'At 1024 the frames are clearer but the export '
+        'is a bit heavy; 512 is light and fast.',
+        style: TextStyle(fontSize: 12, color: Colors.grey),
+      ),
+    ];
   }
 
   /// Auto tajweez: propose element boxes for the preset's
@@ -8586,8 +8993,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       _selectedPartId = list.isEmpty
           ? null
           : list[i >= list.length ? list.length - 1 : i].id;
-      if (_isolatePartId != null &&
-          !list.any((e) => e.id == _isolatePartId)) {
+      if (_isolatePartId != null && !list.any((e) => e.id == _isolatePartId)) {
         _isolatePartId = null;
       }
     });
@@ -8597,8 +9003,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   Future<void> _renameSelectedPart(ChannelPreset preset) async {
     final i = _selectedPartIndex(preset);
     if (i < 0) return;
-    final controller =
-        TextEditingController(text: preset.logoParts[i].name);
+    final controller = TextEditingController(text: preset.logoParts[i].name);
     final name = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -8767,8 +9172,10 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       // Build 2: the payload carries the parts AND their
       // scene (glow + base) — the flow (price/validity) is
       // unchanged.
-      preset.logoPartsSavedJson =
-          encodeLogoPartsSave(preset.logoParts, preset.logoPartsScene);
+      preset.logoPartsSavedJson = encodeLogoPartsSave(
+        preset.logoParts,
+        preset.logoPartsScene,
+      );
       preset.logoPartsSavedAtMs = now;
     });
     unawaited(persistPresetChange(preset));
@@ -8806,9 +9213,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                   onPressed: _permBusy ? null : _exportPermanentLogo,
                   icon: const Icon(Icons.movie_creation_outlined, size: 18),
                   label: Text(
-                    _permBusy
-                        ? 'Exporting…'
-                        : 'Green Screen Logo Export',
+                    _permBusy ? 'Exporting…' : 'Green Screen Logo Export',
                   ),
                 ),
               ],
@@ -8821,14 +9226,32 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 'Price: Rs ${PermanentLogoService.priceRupees} (one-time)\n'
                 'Easypaisa: ${config.easypaisaNumber} (${config.easypaisaTitle})\n'
                 'Aap ka login email: ${email ?? '— (pehle login karein)'}',
-                style: const TextStyle(fontSize: 12.5, height: 1.5),
+                style: const TextStyle(fontSize: 12.5, height: 1.3),
               ),
-              const SizedBox(height: 6),
+            ],
+          );
+        },
+      ),
+      // §10 Item A (P4): the payment method is its own
+      // section — the price + method + check no longer fit
+      // one page. When entitled it is a one-line note.
+      const _NsSection('method', 'Method', Icons.payment_outlined),
+      ValueListenableBuilder<bool>(
+        valueListenable: PermanentLogoService.instance.entitled,
+        builder: (context, entitled, _) {
+          if (entitled) {
+            return const Text(
+              'Permanent Logo is ON — no payment needed.',
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
               const Text(
-                'Method: send Rs 200 to this Easypaisa number and '
-                'write your login email in the reference. Then after the payment '
-                'WhatsApp its screenshot to this number — the owner '
-                'is verified, your Permanent Logo will be turned on.',
+                'Send Rs 200 to this Easypaisa number (login '
+                'email as reference), then WhatsApp the '
+                'screenshot here for verification.',
                 style: TextStyle(fontSize: 12, color: Colors.grey),
               ),
               const SizedBox(height: 6),
@@ -8871,10 +9294,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       final String command;
       // ANIMATION MODE (2026-11-30): Cube mode exports the
       // cube loop even though parts are defined.
-      if (logoPartsAnimateAsParts(
-        preset.logoParts,
-        preset.logoPartsScene,
-      )) {
+      if (logoPartsAnimateAsParts(preset.logoParts, preset.logoPartsScene)) {
         await LogoPartsService.generatePartsFrames(
           parts: preset.logoParts,
           outDir: framesDir,
@@ -8953,8 +9373,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                     borderRadius: BorderRadius.circular(8),
                     child: Image.file(File(shown), fit: BoxFit.cover),
                   )
-                : const Icon(Icons.image_outlined,
-                    color: Colors.grey, size: 20),
+                : const Icon(
+                    Icons.image_outlined,
+                    color: Colors.grey,
+                    size: 20,
+                  ),
           ),
         ),
         const SizedBox(height: 2),
@@ -8969,8 +9392,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               InkWell(
                 key: Key('logoFaceClear-$face'),
                 onTap: () => _updatePreset(() {
-                  final next =
-                      Map<String, String>.of(preset.logoCubeFacePaths);
+                  final next = Map<String, String>.of(preset.logoCubeFacePaths);
                   next.remove(face);
                   preset.logoCubeFacePaths = next;
                 }),
@@ -9000,10 +9422,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       );
       await File(picked.first.path!).copy(dest);
       _updatePreset(() {
-        preset.logoCubeFacePaths = {
-          ...preset.logoCubeFacePaths,
-          face: dest,
-        };
+        preset.logoCubeFacePaths = {...preset.logoCubeFacePaths, face: dest};
       });
       _showMessage('The picture was placed on the cube\'s $face side.');
     } catch (e) {
@@ -9098,8 +9517,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     ui.Image image,
   ) async {
     try {
-      final byteData =
-          await image.toByteData(format: ui.ImageByteFormat.png);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
       if (byteData == null) return;
       final docs = await getApplicationDocumentsDirectory();
       final dir = Directory(p.join(docs.path, 'news_logos'));
@@ -9200,6 +9618,53 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     }
   }
 
+  /// §9 capsule import — the `_pickLogo` skeleton, for the
+  /// time/date capsule: pick an image → copy it into the app
+  /// docs `news_capsules/` dir → it becomes the capsule's
+  /// background (a flat image that can LOOK 3D) with white
+  /// time/date text over it. A plain background only — baked-in
+  /// text would clash with the overlaid time/date. No keying
+  /// is offered: a capsule image is usually an opaque
+  /// background, and PNG alpha is preserved as-is.
+  Future<void> _pickCapsuleImage() async {
+    final preset = _preset;
+    if (preset == null) return;
+    final picked = await FilePicker.pickFiles(type: FileType.image);
+    if (picked.isEmpty || picked.first.path == null) return;
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      final dir = Directory(p.join(docs.path, 'news_capsules'));
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final ext = p.extension(picked.first.path!);
+      final dest = p.join(
+        dir.path,
+        'capsule_${DateTime.now().millisecondsSinceEpoch}$ext',
+      );
+      await File(picked.first.path!).copy(dest);
+      preset.capsuleImagePath = dest;
+      preset.capsuleImageSourcePath = picked.first.path;
+      preset.capsuleStyleId = 'custom';
+      await persistPresetChange(preset);
+      if (!mounted) return;
+      setState(() {});
+      _showMessage('Capsule image imported — it shows behind the time/date.');
+    } catch (e) {
+      _showMessage('The capsule image was not imported: $e');
+    }
+  }
+
+  /// §9: remove the imported capsule image — back to the
+  /// design-default built-in style (variant-derived).
+  void _removeCapsuleImage() {
+    final preset = _preset;
+    if (preset == null) return;
+    _updatePreset(() {
+      preset.capsuleImagePath = null;
+      preset.capsuleImageSourcePath = null;
+      preset.capsuleStyleId = '';
+    });
+  }
+
   /// v1.27.0 (Part 5B): auto-detect + auto-key the current
   /// IMAGE logo's background. Honest on failure: no solid
   /// background → the logo stays as-is and the panel note
@@ -9213,8 +9678,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       _logoImageKeyBusy = true;
       _logoImageKeyNote = 'Checking the background…';
     });
-    final detection =
-        await LogoKeyService.detectImageBackground(File(sourcePath));
+    final detection = await LogoKeyService.detectImageBackground(
+      File(sourcePath),
+    );
     if (!mounted) return;
     if (detection == null) {
       setState(() {
@@ -9225,10 +9691,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       });
       return;
     }
-    await _applyLogoImageKey(
-      detection.argb,
-      preset.logoImageKeyTolerance,
-    );
+    await _applyLogoImageKey(detection.argb, preset.logoImageKeyTolerance);
   }
 
   /// v1.27.0 (Part 5B): key the image logo's [argb] background
@@ -9314,129 +9777,128 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// the auto detection, or remove the key. Re-keying runs the
   /// same [LogoKeyService] calls the pick flow uses; the source
   /// video file is never modified.
-  Widget _logoVideoKeySection(ChannelPreset preset) {
+  // §10 Item A (P4): split like the image key section —
+  // Background (intro) / Key (auto + pick + remove) /
+  // Picker (eyedropper, 120 px). The 'background' marker
+  // lives in _logoPanel; this returns the section bodies.
+  List<Widget> _logoVideoKeySection(ChannelPreset preset) {
     final keyed = preset.logoVideoKeyColor != null;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const Divider(height: 18),
-        const Text(
-          'Background (chroma key)',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          _logoVideoBusy
-              ? 'Working…'
-              : _logoVideoKeyNote.isNotEmpty
-                  ? _logoVideoKeyNote
-                  : 'The video\'s background was keyed '
-                      'automatically when it was picked. To key a '
-                      'different colour, pick it off a frame '
-                      'yourself.',
-          key: const Key('logoVideoKeyNote'),
-          style: const TextStyle(color: Colors.grey, fontSize: 12),
-        ),
-        if (keyed) ...[
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Container(
-                width: 18,
-                height: 18,
-                decoration: BoxDecoration(
-                  color: Color(preset.logoVideoKeyColor!),
-                  border: Border.all(color: Colors.white24),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                'Keyed colour ${LogoKeyService.displayHex(preset.logoVideoKeyColor!)}',
-                style: const TextStyle(fontSize: 12.5),
-              ),
-            ],
-          ),
-        ],
+    return [
+      const Text(
+        'Background (chroma key)',
+        style: TextStyle(fontWeight: FontWeight.bold),
+      ),
+      const SizedBox(height: 4),
+      Text(
+        _logoVideoBusy
+            ? 'Working…'
+            : _logoVideoKeyNote.isNotEmpty
+            ? _logoVideoKeyNote
+            : 'Keyed automatically at pick time — pick a '
+                  'different colour off a frame.',
+        key: const Key('logoVideoKeyNote'),
+        style: const TextStyle(color: Colors.grey, fontSize: 12),
+      ),
+      if (keyed) ...[
         const SizedBox(height: 6),
-        Wrap(
-          spacing: 8,
-          runSpacing: 4,
+        Row(
           children: [
-            OutlinedButton.icon(
-              key: const Key('logoVideoKeyAutoButton'),
-              onPressed: _logoVideoBusy ? null : () => _rekeyLogoVideo(null),
-              icon: const Icon(Icons.auto_fix_high, size: 17),
-              label: const Text('Auto remove background'),
-            ),
-            OutlinedButton.icon(
-              key: const Key('logoVideoKeyPickButton'),
-              onPressed: _logoVideoBusy ? null : _armLogoVideoKeyPick,
-              icon: const Icon(Icons.colorize, size: 17),
-              label: Text(
-                _logoVideoKeyPickArmed
-                    ? 'Tap the frame below…'
-                    : 'Pick key colour',
+            Container(
+              width: 18,
+              height: 18,
+              decoration: BoxDecoration(
+                color: Color(preset.logoVideoKeyColor!),
+                border: Border.all(color: Colors.white24),
+                borderRadius: BorderRadius.circular(4),
               ),
             ),
-            if (keyed)
-              OutlinedButton.icon(
-                key: const Key('logoVideoKeyRemoveButton'),
-                onPressed: _logoVideoBusy ? null : _clearLogoVideoKey,
-                icon: const Icon(Icons.undo, size: 17),
-                label: const Text('Remove key'),
-              ),
+            const SizedBox(width: 8),
+            Text(
+              'Keyed colour ${LogoKeyService.displayHex(preset.logoVideoKeyColor!)}',
+              style: const TextStyle(fontSize: 12.5),
+            ),
           ],
         ),
-        if (_logoVideoKeyPickArmed && _logoVideoKeyStillPath != null) ...[
-          const SizedBox(height: 8),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final boxW = constraints.maxWidth;
-              const boxH = 180.0;
-              return GestureDetector(
-                key: const Key('logoVideoKeyDropper'),
-                onTapDown: (details) async {
-                  final img = _logoVideoKeyStillSize;
-                  final still = _logoVideoKeyStillPath;
-                  if (img == null || still == null) return;
-                  if (img.width <= 0 || img.height <= 0) return;
-                  final scale = math.min(boxW / img.width, boxH / img.height);
-                  final dw = img.width * scale;
-                  final dh = img.height * scale;
-                  final ox = (boxW - dw) / 2;
-                  final oy = (boxH - dh) / 2;
-                  final fx = (details.localPosition.dx - ox) / dw;
-                  final fy = (details.localPosition.dy - oy) / dh;
-                  if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
-                  final argb = await LogoKeyService.sampleImagePixel(
-                    File(still),
-                    fx,
-                    fy,
-                  );
-                  if (!mounted || argb == null) return;
-                  setState(() => _logoVideoKeyPickArmed = false);
-                  await _rekeyLogoVideo(argb);
-                },
-                child: Container(
-                  width: boxW,
-                  height: boxH,
-                  decoration: BoxDecoration(
-                    color: TjProTheme.motionPanel,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFFFC800)),
-                  ),
-                  child: Image.file(
-                    File(_logoVideoKeyStillPath!),
-                    fit: BoxFit.contain,
-                  ),
-                ),
-              );
-            },
-          ),
-        ],
       ],
-    );
+      const SizedBox(height: 6),
+      const _NsSection('key', 'Key', Icons.colorize),
+      Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          OutlinedButton.icon(
+            key: const Key('logoVideoKeyAutoButton'),
+            onPressed: _logoVideoBusy ? null : () => _rekeyLogoVideo(null),
+            icon: const Icon(Icons.auto_fix_high, size: 17),
+            label: const Text('Auto remove background'),
+          ),
+          OutlinedButton.icon(
+            key: const Key('logoVideoKeyPickButton'),
+            onPressed: _logoVideoBusy ? null : _armLogoVideoKeyPick,
+            icon: const Icon(Icons.colorize, size: 17),
+            label: Text(
+              _logoVideoKeyPickArmed
+                  ? 'Tap the frame below…'
+                  : 'Pick key colour',
+            ),
+          ),
+          if (keyed)
+            OutlinedButton.icon(
+              key: const Key('logoVideoKeyRemoveButton'),
+              onPressed: _logoVideoBusy ? null : _clearLogoVideoKey,
+              icon: const Icon(Icons.undo, size: 17),
+              label: const Text('Remove key'),
+            ),
+        ],
+      ),
+      if (_logoVideoKeyPickArmed && _logoVideoKeyStillPath != null) ...[
+        const _NsSection('picker', 'Picker', Icons.touch_app_outlined),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final boxW = constraints.maxWidth;
+            const boxH = 120.0; // §10 Item A (P3): 180 → 120 px — the box only needs to be big enough to tap a colour on.
+            return GestureDetector(
+              key: const Key('logoVideoKeyDropper'),
+              onTapDown: (details) async {
+                final img = _logoVideoKeyStillSize;
+                final still = _logoVideoKeyStillPath;
+                if (img == null || still == null) return;
+                if (img.width <= 0 || img.height <= 0) return;
+                final scale = math.min(boxW / img.width, boxH / img.height);
+                final dw = img.width * scale;
+                final dh = img.height * scale;
+                final ox = (boxW - dw) / 2;
+                final oy = (boxH - dh) / 2;
+                final fx = (details.localPosition.dx - ox) / dw;
+                final fy = (details.localPosition.dy - oy) / dh;
+                if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+                final argb = await LogoKeyService.sampleImagePixel(
+                  File(still),
+                  fx,
+                  fy,
+                );
+                if (!mounted || argb == null) return;
+                setState(() => _logoVideoKeyPickArmed = false);
+                await _rekeyLogoVideo(argb);
+              },
+              child: Container(
+                width: boxW,
+                height: boxH,
+                decoration: BoxDecoration(
+                  color: TjProTheme.motionPanel,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFFFC800)),
+                ),
+                child: Image.file(
+                  File(_logoVideoKeyStillPath!),
+                  fit: BoxFit.contain,
+                ),
+              ),
+            );
+          },
+        ),
+      ],
+    ];
   }
 
   /// Point #43: arm the video eyedropper — extract a RAW frame
@@ -9698,33 +10160,37 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// section and he could not find it) — then the photo slot
   /// opposite the logo, BG Remove (BiRefNet) / BG Replace, the
   /// name font, and the position/size sliders.
+  // §10 Item A (P3): the Reporter tool is split into sections so
+  // no section scrolls. Name keeps the name field + Teleprompter
+  // + Attach only (the photo BG actions moved to the Background
+  // sections below); the chroma-key controls are split into
+  // Background (intro + tolerance) / BG remove (AI remove +
+  // replace + colour choices + the manual-chroma jump) / Key
+  // (auto + pick + remove + the keyed-colour line) / Custom
+  // (swatches + hue slider) / Picker (eyedropper, 120 px).
+  // The status/busy lines live in Background only (they were
+  // shown in both Name and Background before).
   Widget _reporterPanel(NewsProject project) {
     final photo = project.reporterPhotoPath;
+    final keyed = project.reporterKeyColor != null;
+    final sourcePath = project.reporterKeySourcePath ?? photo;
     final repOv = _elementOv(project, NewsElement.reporter);
     return _panelShell('Reporter', [
       const _NsSection('main', 'Name', Icons.person_pin_outlined),
-      const Text(
-        'NUMAINDAY KA NAAM',
-        style: TextStyle(
-          fontWeight: FontWeight.bold,
-          fontSize: 12,
-          letterSpacing: 0.6,
-        ),
-      ),
-      const SizedBox(height: 6),
       TextField(
         key: const Key('reporterNameField'),
         controller: _reporterNameController,
         decoration: const InputDecoration(
           hintText: 'Write the reporter\'s name…',
           border: OutlineInputBorder(),
+          isDense: true,
         ),
         onChanged: (v) {
           setState(() => project.reporterName = v);
           _scheduleSave();
         },
       ),
-      const SizedBox(height: 10),
+      const SizedBox(height: 6),
       // Build 13 (point 4): Teleprompter — the project's script
       // scrolls over the camera while the reporter records
       // (front camera, the Live Studio camera stack). The
@@ -9741,16 +10207,15 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             errorBuilder: (context, error, stack) =>
                 const Icon(Icons.subtitles_outlined, size: 20),
           ),
-          label: const Text('Teleprompter — read the script and record'),
+          label: const Text('Teleprompter'),
         ),
       ),
-      const SizedBox(height: 14),
+      const SizedBox(height: 8),
       Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            width: 64,
-            height: 72,
+            width: 48,
+            height: 48,
             decoration: BoxDecoration(
               color: TjProTheme.motionPanel,
               borderRadius: BorderRadius.circular(8),
@@ -9761,170 +10226,450 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                     child: Image.file(
                       File(photo),
                       fit: BoxFit.cover,
-                      // CRASH FIX (2026-11-29): this thumb is 64x72 —
+                      // CRASH FIX (2026-11-29): this thumb is 48x48 —
                       // never decode the whole photo for it.
-                      cacheWidth: 128,
-                      cacheHeight: 144,
+                      cacheWidth: 96,
+                      cacheHeight: 96,
                     ),
                   )
                 : const Icon(
                     Icons.person_outline,
                     color: Colors.grey,
-                    size: 30,
+                    size: 24,
                   ),
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                FilledButton.icon(
-                  key: const Key('reporterPhotoButton'),
-                  onPressed: _reporterBusy ? null : _pickReporterPhoto,
-                  icon: const Icon(Icons.add_a_photo_outlined, size: 18),
-                  label: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      photo == null ? 'Attach photo' : 'Photo badlein',
-                    ),
-                  ),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFFFFC800),
-                    foregroundColor: Colors.black,
-                  ),
-                ),
-                if (photo != null) ...[
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          key: const Key('reporterBgRemoveButton'),
-                          onPressed:
-                              _reporterBusy ? null : _reporterBgRemove,
-                          child: const FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text('BG Remove'),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton(
-                          key: const Key('reporterBgReplaceButton'),
-                          onPressed: _reporterBusy
-                              ? null
-                              : () => setState(
-                                    () => _reporterShowBgChoices =
-                                        !_reporterShowBgChoices,
-                                  ),
-                          child: const FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text('BG Replace'),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  // v1.33.0 reporter fix (user ask): the MANUAL
-                  // chroma route, first — a solid green/blue
-                  // background needs NO AI model at all, so it
-                  // never touches the model download that was
-                  // stuck/crashing. Jumps to the Background
-                  // section, where the colour is picked (or
-                  // auto-detected) and keyed out. The AI BG
-                  // Remove stays for non-solid backgrounds.
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    key: const Key('reporterChromaButton'),
-                    onPressed: _reporterBusy
-                        ? null
-                        : () {
-                            final i = _nsBarSections.indexWhere(
-                              (s) => s.$1 == 'background',
-                            );
-                            if (i < 0) return;
-                            setState(() => _nsSectionSel = i);
-                          },
-                    icon: const Icon(Icons.colorize, size: 18),
-                    label: const FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        'Solid background? Remove by colour — no download',
-                      ),
-                    ),
-                  ),
-                ],
-              ],
+            child: FilledButton.icon(
+              key: const Key('reporterPhotoButton'),
+              onPressed: _reporterBusy ? null : _pickReporterPhoto,
+              icon: const Icon(Icons.add_a_photo_outlined, size: 18),
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(photo == null ? 'Attach photo' : 'Photo badlein'),
+              ),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFFFC800),
+                foregroundColor: Colors.black,
+              ),
             ),
           ),
-        ],
-      ),
-      if (photo != null && _reporterShowBgChoices) ...[
-        const SizedBox(height: 10),
-        const Text(
-          'Choose a background colour:',
-          style: TextStyle(color: Colors.grey, fontSize: 12),
-        ),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final (label, argb) in const [
-              ('Kaala', 0xFF000000),
-              ('Safed', 0xFFFFFFFF),
-              ('Navy', 0xFF081E46),
-              ('Sabz (chroma)', 0xFF00B140),
-              ('Surkh', 0xFF880C03),
-            ])
-              ActionChip(
-                key: Key('reporterBgColor-$argb'),
-                avatar: CircleAvatar(
-                  radius: 8,
-                  backgroundColor: Color(argb),
-                ),
-                label: Text(label),
-                onPressed: _reporterBusy
-                    ? null
-                    : () => _reporterBgReplaceColor(argb),
-              ),
-            ActionChip(
-              key: const Key('reporterBgImageChip'),
-              avatar: const Icon(Icons.wallpaper_outlined, size: 16),
-              label: const Text('BG Photo'),
-              onPressed: _reporterBusy ? null : _reporterBgReplaceImage,
+          if (photo != null) ...[
+            const SizedBox(width: 8),
+            IconButton(
+              key: const Key('reporterRemoveButton'),
+              onPressed: _reporterBusy
+                  ? null
+                  : () {
+                      setState(() {
+                        project.reporterPhotoPath = null;
+                        // Point #43: the chroma key state goes
+                        // with the photo — no leftovers.
+                        project.reporterKeySourcePath = null;
+                        project.reporterKeyColor = null;
+                        _reporterKeyPickArmed = false;
+                        _reporterKeyPickerColor = 0xFF00B140;
+                        _reporterStatus = '';
+                        _reporterShowBgChoices = false;
+                      });
+                      _scheduleSave();
+                    },
+              icon: const Icon(Icons.person_remove_outlined, size: 20),
+              tooltip: 'Remove reporter',
             ),
           ],
-        ),
-      ],
-      if (_reporterBusy) ...[
-        const SizedBox(height: 10),
-        const LinearProgressIndicator(
-          key: Key('reporterBusyProgress'),
-          minHeight: 3,
-        ),
-      ],
-      if (_reporterStatus.isNotEmpty) ...[
-        const SizedBox(height: 8),
-        Text(
-          _reporterStatus,
-          key: const Key('reporterStatus'),
-          style: const TextStyle(color: Colors.grey, fontSize: 12),
-        ),
-      ],
+        ],
+      ),
       const _NsSection(
         'background',
         'Background',
         Icons.image_not_supported_outlined,
       ),
-      _reporterKeySection(project),
-      const _NsSection('style', 'Style', Icons.text_fields),
-      const SizedBox(height: 12),
       const Text(
-        'Naam ka font',
+        'Background (chroma key)',
         style: TextStyle(fontWeight: FontWeight.bold),
       ),
+      const SizedBox(height: 4),
+      Text(
+        photo == null
+            ? 'Attach a photo first — then a solid background '
+                  'can be keyed out here.'
+            : 'Solid background (green screen): detect the colour, '
+                  'or pick it off the photo. No AI download.',
+        style: const TextStyle(color: Colors.grey, fontSize: 12),
+      ),
+      if (_reporterBusy) ...[
+        const SizedBox(height: 8),
+        const LinearProgressIndicator(
+          key: Key('reporterKeyBusyProgress'),
+          minHeight: 3,
+        ),
+      ],
+      if (_reporterStatus.isNotEmpty) ...[
+        const SizedBox(height: 6),
+        Text(
+          _reporterStatus,
+          key: const Key('reporterKeyStatus'),
+          style: const TextStyle(color: Colors.grey, fontSize: 12),
+        ),
+      ],
+      if (keyed) ...[
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Container(
+              width: 18,
+              height: 18,
+              decoration: BoxDecoration(
+                color: Color(project.reporterKeyColor!),
+                border: Border.all(color: Colors.white24),
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              'Keyed colour ${LogoKeyService.displayHex(project.reporterKeyColor!)}',
+              style: const TextStyle(fontSize: 12.5),
+            ),
+          ],
+        ),
+      ],
+      if (photo != null) ...[
+        const _NsSection('bgremove', 'BG remove', Icons.auto_fix_high),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton(
+                key: const Key('reporterBgRemoveButton'),
+                onPressed: _reporterBusy ? null : _reporterBgRemove,
+                child: const FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('BG Remove'),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton(
+                key: const Key('reporterBgReplaceButton'),
+                onPressed: _reporterBusy
+                    ? null
+                    : () => setState(
+                        () => _reporterShowBgChoices = !_reporterShowBgChoices,
+                      ),
+                child: const FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('BG Replace'),
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (_reporterShowBgChoices) ...[
+          const SizedBox(height: 6),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final (label, argb) in const [
+                  ('Kaala', 0xFF000000),
+                  ('Safed', 0xFFFFFFFF),
+                  ('Navy', 0xFF081E46),
+                  ('Sabz (chroma)', 0xFF00B140),
+                  ('Surkh', 0xFF880C03),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ActionChip(
+                      key: Key('reporterBgColor-$argb'),
+                      avatar: CircleAvatar(
+                        radius: 8,
+                        backgroundColor: Color(argb),
+                      ),
+                      label: Text(label),
+                      onPressed: _reporterBusy
+                          ? null
+                          : () => _reporterBgReplaceColor(argb),
+                    ),
+                  ),
+                ActionChip(
+                  key: const Key('reporterBgImageChip'),
+                  avatar: const Icon(Icons.wallpaper_outlined, size: 16),
+                  label: const Text('BG Photo'),
+                  onPressed: _reporterBusy ? null : _reporterBgReplaceImage,
+                ),
+              ],
+            ),
+          ),
+        ],
+        // v1.33.0 reporter fix (user ask): the MANUAL
+        // chroma route, first — a solid green/blue
+        // background needs NO AI model at all, so it
+        // never touches the model download that was
+        // stuck/crashing. Jumps to the Background
+        // section, where the colour is picked (or
+        // auto-detected) and keyed out. The AI BG
+        // Remove stays for non-solid backgrounds.
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          key: const Key('reporterChromaButton'),
+          onPressed: _reporterBusy
+              ? null
+              : () {
+                  final i = _nsBarSections.indexWhere(
+                    (s) => s.$1 == 'background',
+                  );
+                  if (i < 0) return;
+                  setState(() => _nsSectionSel = i);
+                },
+          icon: const Icon(Icons.colorize, size: 18),
+          label: const FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text('Solid background? Remove by colour — no download'),
+          ),
+        ),
+      ],
+      if (photo != null) ...[
+        const _NsSection('key', 'Key', Icons.colorize),
+        Row(
+          children: [
+            const Text('Tolerance'),
+            Expanded(
+              child: Slider(
+                key: const Key('reporterKeyToleranceSlider'),
+                value: project.reporterKeyTolerance.clamp(0.05, 0.60),
+                min: 0.05,
+                max: 0.60,
+                divisions: 22,
+                label: '${(project.reporterKeyTolerance * 100).round()}%',
+                onChanged: _reporterBusy
+                    ? null
+                    : (v) {
+                        setState(() => project.reporterKeyTolerance = v);
+                        _scheduleSave();
+                      },
+                onChangeEnd: _reporterBusy
+                    ? null
+                    : (v) {
+                        final c = project.reporterKeyColor;
+                        if (c != null) _applyReporterKey(c, v);
+                      },
+              ),
+            ),
+            Text('${(project.reporterKeyTolerance * 100).round()}%'),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            OutlinedButton.icon(
+              key: const Key('reporterKeyAutoButton'),
+              onPressed: _reporterBusy ? null : _autoKeyReporter,
+              icon: const Icon(Icons.auto_fix_high, size: 17),
+              label: const Text('Remove colour'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('reporterKeyPickButton'),
+              onPressed: _reporterBusy
+                  ? null
+                  : () async {
+                      if (_reporterKeyPickArmed) {
+                        setState(() => _reporterKeyPickArmed = false);
+                        return;
+                      }
+                      if (sourcePath == null) return;
+                      final decoded = await LogoKeyService.decodeImageFile(
+                        File(sourcePath),
+                      );
+                      if (!mounted) return;
+                      setState(() {
+                        _reporterKeySourceSize = decoded == null
+                            ? null
+                            : Size(
+                                decoded.width.toDouble(),
+                                decoded.height.toDouble(),
+                              );
+                        _reporterKeyPickArmed = decoded != null;
+                        if (decoded == null) {
+                          _reporterStatus =
+                              'This photo could not be read for picking.';
+                        }
+                      });
+                    },
+              icon: const Icon(Icons.colorize, size: 17),
+              label: Text(
+                _reporterKeyPickArmed ? 'Tap the photo below…' : 'Pick colour',
+              ),
+            ),
+            if (keyed)
+              OutlinedButton.icon(
+                key: const Key('reporterKeyRemoveButton'),
+                onPressed: _reporterBusy ? null : _clearReporterKey,
+                icon: const Icon(Icons.undo, size: 17),
+                label: const Text('Remove key'),
+              ),
+          ],
+        ),
+      ],
+      if (photo != null) ...[
+        const _NsSection('custom', 'Custom', Icons.palette_outlined),
+        // v1.33.0 (user ask): the colour PICKER — choose the
+        // background colour yourself and key it out. A tap on
+        // a swatch applies that colour at once; the rainbow
+        // slider picks any other colour (applied on release).
+        // Same manual chroma path as the eyedropper above —
+        // the colour comes from the picker instead of the
+        // photo — and still no AI model, no download.
+        const Text(
+          'Key colour — tap one to remove it:',
+          style: TextStyle(color: Colors.grey, fontSize: 12),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            for (final argb in const <int>[
+              0xFF00B140, // Green (chroma)
+              0xFF0047BB, // Blue (chroma)
+              0xFFFFFFFF, // White
+              0xFF000000, // Black
+              0xFFD32F2F, // Red
+              0xFFFFC800, // Yellow
+            ])
+              GestureDetector(
+                key: Key('reporterKeySwatch-$argb'),
+                onTap: _reporterBusy
+                    ? null
+                    : () {
+                        setState(() => _reporterKeyPickerColor = argb);
+                        _applyReporterKey(argb, project.reporterKeyTolerance);
+                      },
+                child: Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    color: Color(argb),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: _reporterKeyPickerColor == argb
+                          ? const Color(0xFFFFC800)
+                          : Colors.grey,
+                      width: _reporterKeyPickerColor == argb ? 3 : 1,
+                    ),
+                  ),
+                ),
+              ),
+            const SizedBox(width: 8),
+            Container(
+              width: 28,
+              height: 28,
+              decoration: BoxDecoration(
+                color: Color(_reporterKeyPickerColor),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white24),
+              ),
+            ),
+            const SizedBox(width: 6),
+            // §10 Item A (P3): the hex text overflowed the row
+            // by ~7 px in a wide font — let it shrink instead.
+            Flexible(
+              child: Text(
+                LogoKeyService.displayHex(_reporterKeyPickerColor),
+                style: const TextStyle(fontSize: 12.5),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            const Text(
+              'Custom colour',
+              style: TextStyle(color: Colors.grey, fontSize: 12),
+            ),
+            Expanded(
+              child: Slider(
+                key: const Key('reporterKeyHueSlider'),
+                value: HSVColor.fromColor(Color(_reporterKeyPickerColor)).hue,
+                min: 0,
+                max: 360,
+                onChanged: _reporterBusy
+                    ? null
+                    : (v) {
+                        setState(() {
+                          _reporterKeyPickerColor = HSVColor.fromAHSV(
+                            1,
+                            v,
+                            0.85,
+                            1,
+                          ).toColor().toARGB32();
+                        });
+                      },
+                onChangeEnd: _reporterBusy
+                    ? null
+                    : (v) {
+                        _applyReporterKey(
+                          _reporterKeyPickerColor,
+                          project.reporterKeyTolerance,
+                        );
+                      },
+              ),
+            ),
+          ],
+        ),
+      ],
+      if (photo != null && _reporterKeyPickArmed && sourcePath != null) ...[
+        const _NsSection('picker', 'Picker', Icons.touch_app_outlined),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final boxW = constraints.maxWidth;
+            // §10 Item A (P3): 180 → 120 px, matching the Logo
+            // eyedropper — the box only needs to be big enough
+            // to tap a colour on.
+            const boxH = 120.0;
+            return GestureDetector(
+              key: const Key('reporterKeyDropper'),
+              onTapDown: (details) async {
+                final img = _reporterKeySourceSize;
+                if (img == null || img.width <= 0 || img.height <= 0) {
+                  return;
+                }
+                final scale = math.min(boxW / img.width, boxH / img.height);
+                final dw = img.width * scale;
+                final dh = img.height * scale;
+                final ox = (boxW - dw) / 2;
+                final oy = (boxH - dh) / 2;
+                final fx = (details.localPosition.dx - ox) / dw;
+                final fy = (details.localPosition.dy - oy) / dh;
+                if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+                final argb = await LogoKeyService.sampleImagePixel(
+                  File(sourcePath),
+                  fx,
+                  fy,
+                );
+                if (!mounted || argb == null) return;
+                setState(() => _reporterKeyPickArmed = false);
+                await _applyReporterKey(argb, project.reporterKeyTolerance);
+              },
+              child: Container(
+                width: boxW,
+                height: boxH,
+                decoration: BoxDecoration(
+                  color: TjProTheme.motionPanel,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFFFC800)),
+                ),
+                child: Image.file(File(sourcePath), fit: BoxFit.contain),
+              ),
+            );
+          },
+        ),
+      ],
+      const _NsSection('font', 'Font', Icons.text_fields),
+      const Text('Naam ka font', style: TextStyle(fontWeight: FontWeight.bold)),
       const SizedBox(height: 6),
       NewsFontPicker(
         selectedId: project.reporterFontId,
@@ -9934,69 +10679,34 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           _scheduleSave();
         },
       ),
-      const SizedBox(height: 12),
-      const Text(
-        'Position / size',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
+      const _NsSection('position', 'Position', Icons.open_with),
       _elementSlider(
         label: 'Size',
         value: repOv.scale,
         min: 0.5,
         max: 2.0,
-        onChanged: (v) => _setElementOverride(
-          NewsElement.reporter,
-          repOv.copyWith(scale: v),
-        ),
+        onChanged: (v) =>
+            _setElementOverride(NewsElement.reporter, repOv.copyWith(scale: v)),
       ),
       _elementSlider(
         label: 'Left / Right',
         value: repOv.dx,
         min: -0.3,
         max: 0.3,
-        onChanged: (v) => _setElementOverride(
-          NewsElement.reporter,
-          repOv.copyWith(dx: v),
-        ),
+        onChanged: (v) =>
+            _setElementOverride(NewsElement.reporter, repOv.copyWith(dx: v)),
       ),
       _elementSlider(
         label: 'Up / Down',
         value: repOv.dy,
         min: -0.3,
         max: 0.3,
-        onChanged: (v) => _setElementOverride(
-          NewsElement.reporter,
-          repOv.copyWith(dy: v),
-        ),
+        onChanged: (v) =>
+            _setElementOverride(NewsElement.reporter, repOv.copyWith(dy: v)),
       ),
-      if (photo != null) ...[
-        const SizedBox(height: 8),
-        OutlinedButton.icon(
-          key: const Key('reporterRemoveButton'),
-          onPressed: _reporterBusy
-              ? null
-              : () {
-                  setState(() {
-                    project.reporterPhotoPath = null;
-                    // Point #43: the chroma key state goes
-                    // with the photo — no leftovers.
-                    project.reporterKeySourcePath = null;
-                    project.reporterKeyColor = null;
-                    _reporterKeyPickArmed = false;
-                    _reporterKeyPickerColor = 0xFF00B140;
-                    _reporterStatus = '';
-                    _reporterShowBgChoices = false;
-                  });
-                  _scheduleSave();
-                },
-          icon: const Icon(Icons.person_remove_outlined, size: 18),
-          label: const Text('Remove reporter'),
-        ),
-      ],
     ]);
   }
 
-  /// Build 13 (point 4): opens the teleprompter with the
   /// project's tehreer as the scrolling script; a finished
   /// recording is added to the project's clips.
   Future<void> _openTeleprompter() async {
@@ -10004,8 +10714,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     if (project == null) return;
     final path = await Navigator.of(context).push<String>(
       MaterialPageRoute<String>(
-        builder: (_) =>
-            TeleprompterScreen(scriptText: project.tehreer),
+        builder: (_) => TeleprompterScreen(scriptText: project.tehreer),
       ),
     );
     if (path == null || !mounted) return;
@@ -10062,7 +10771,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       project.reporterKeyColor = null;
       _reporterKeyPickArmed = false;
       _reporterKeyPickerColor = 0xFF00B140;
-      _reporterStatus = 'Photo placed — it shows in the preview, '
+      _reporterStatus =
+          'Photo placed — it shows in the preview, '
           'opposite the logo.';
     });
     _scheduleSave();
@@ -10101,9 +10811,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         onProgress: _setReporterProgress,
         onDownloadComplete: () {
           if (mounted) {
-            setState(
-              () => _reporterStatus = 'Background is being removed…',
-            );
+            setState(() => _reporterStatus = 'Background is being removed…');
           }
         },
       );
@@ -10185,9 +10893,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         onProgress: _setReporterProgress,
         onDownloadComplete: () {
           if (mounted) {
-            setState(
-              () => _reporterStatus = 'Applying the background photo…',
-            );
+            setState(() => _reporterStatus = 'Applying the background photo…');
           }
         },
       );
@@ -10223,315 +10929,6 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// from the un-keyed source ([NewsProject.reporterKeySourcePath])
   /// and written to a COPY; preview + export both read
   /// [NewsProject.reporterPhotoPath], so they cannot disagree.
-  Widget _reporterKeySection(NewsProject project) {
-    final photo = project.reporterPhotoPath;
-    final keyed = project.reporterKeyColor != null;
-    final sourcePath = project.reporterKeySourcePath ?? photo;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const Divider(height: 18),
-        const Text(
-          'Background (chroma key)',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          photo == null
-              ? 'Attach a photo first — then a solid background '
-                  'can be keyed out here.'
-              : 'For a photo on a SOLID background (like a '
-                  'green screen): detect the colour automatically, '
-                  'or pick it off the photo yourself. No AI model '
-                  'download — the background is keyed out by '
-                  'colour alone.',
-          style: const TextStyle(color: Colors.grey, fontSize: 12),
-        ),
-        if (_reporterBusy) ...[
-          const SizedBox(height: 8),
-          const LinearProgressIndicator(
-            key: Key('reporterKeyBusyProgress'),
-            minHeight: 3,
-          ),
-        ],
-        if (_reporterStatus.isNotEmpty) ...[
-          const SizedBox(height: 6),
-          Text(
-            _reporterStatus,
-            key: const Key('reporterKeyStatus'),
-            style: const TextStyle(color: Colors.grey, fontSize: 12),
-          ),
-        ],
-        if (keyed) ...[
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Container(
-                width: 18,
-                height: 18,
-                decoration: BoxDecoration(
-                  color: Color(project.reporterKeyColor!),
-                  border: Border.all(color: Colors.white24),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                'Keyed colour ${LogoKeyService.displayHex(project.reporterKeyColor!)}',
-                style: const TextStyle(fontSize: 12.5),
-              ),
-            ],
-          ),
-        ],
-        if (photo != null) ...[
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              const Text('Tolerance'),
-              Expanded(
-                child: Slider(
-                  key: const Key('reporterKeyToleranceSlider'),
-                  value: project.reporterKeyTolerance.clamp(0.05, 0.60),
-                  min: 0.05,
-                  max: 0.60,
-                  divisions: 22,
-                  label:
-                      '${(project.reporterKeyTolerance * 100).round()}%',
-                  onChanged: _reporterBusy
-                      ? null
-                      : (v) {
-                          setState(
-                            () => project.reporterKeyTolerance = v,
-                          );
-                          _scheduleSave();
-                        },
-                  onChangeEnd: _reporterBusy
-                      ? null
-                      : (v) {
-                          final c = project.reporterKeyColor;
-                          if (c != null) _applyReporterKey(c, v);
-                        },
-                ),
-              ),
-              Text('${(project.reporterKeyTolerance * 100).round()}%'),
-            ],
-          ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            children: [
-              OutlinedButton.icon(
-                key: const Key('reporterKeyAutoButton'),
-                onPressed: _reporterBusy ? null : _autoKeyReporter,
-                icon: const Icon(Icons.auto_fix_high, size: 17),
-                label: const Text('Remove solid colour'),
-              ),
-              OutlinedButton.icon(
-                key: const Key('reporterKeyPickButton'),
-                onPressed: _reporterBusy
-                    ? null
-                    : () async {
-                        if (_reporterKeyPickArmed) {
-                          setState(() => _reporterKeyPickArmed = false);
-                          return;
-                        }
-                        if (sourcePath == null) return;
-                        final decoded =
-                            await LogoKeyService.decodeImageFile(
-                          File(sourcePath),
-                        );
-                        if (!mounted) return;
-                        setState(() {
-                          _reporterKeySourceSize = decoded == null
-                              ? null
-                              : Size(
-                                  decoded.width.toDouble(),
-                                  decoded.height.toDouble(),
-                                );
-                          _reporterKeyPickArmed = decoded != null;
-                          if (decoded == null) {
-                            _reporterStatus =
-                                'This photo could not be read for picking.';
-                          }
-                        });
-                      },
-                icon: const Icon(Icons.colorize, size: 17),
-                label: Text(
-                  _reporterKeyPickArmed
-                      ? 'Tap the photo below…'
-                      : 'Pick key colour',
-                ),
-              ),
-              if (keyed)
-                OutlinedButton.icon(
-                  key: const Key('reporterKeyRemoveButton'),
-                  onPressed: _reporterBusy ? null : _clearReporterKey,
-                  icon: const Icon(Icons.undo, size: 17),
-                  label: const Text('Remove key'),
-                ),
-            ],
-          ),
-          // v1.33.0 (user ask): the colour PICKER — choose the
-          // background colour yourself and key it out. A tap on
-          // a swatch applies that colour at once; the rainbow
-          // slider picks any other colour (applied on release).
-          // Same manual chroma path as the eyedropper above —
-          // the colour comes from the picker instead of the
-          // photo — and still no AI model, no download.
-          const SizedBox(height: 10),
-          const Text(
-            'Key colour — tap one to remove it:',
-            style: TextStyle(color: Colors.grey, fontSize: 12),
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              for (final argb in const <int>[
-                0xFF00B140, // Green (chroma)
-                0xFF0047BB, // Blue (chroma)
-                0xFFFFFFFF, // White
-                0xFF000000, // Black
-                0xFFD32F2F, // Red
-                0xFFFFC800, // Yellow
-              ])
-                GestureDetector(
-                  key: Key('reporterKeySwatch-$argb'),
-                  onTap: _reporterBusy
-                      ? null
-                      : () {
-                          setState(
-                            () => _reporterKeyPickerColor = argb,
-                          );
-                          _applyReporterKey(
-                            argb,
-                            project.reporterKeyTolerance,
-                          );
-                        },
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 3),
-                    width: 28,
-                    height: 28,
-                    decoration: BoxDecoration(
-                      color: Color(argb),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: _reporterKeyPickerColor == argb
-                            ? const Color(0xFFFFC800)
-                            : Colors.grey,
-                        width: _reporterKeyPickerColor == argb ? 3 : 1,
-                      ),
-                    ),
-                  ),
-                ),
-              const SizedBox(width: 8),
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: Color(_reporterKeyPickerColor),
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white24),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                LogoKeyService.displayHex(_reporterKeyPickerColor),
-                style: const TextStyle(fontSize: 12.5),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Row(
-            children: [
-              const Text(
-                'Custom colour',
-                style: TextStyle(color: Colors.grey, fontSize: 12),
-              ),
-              Expanded(
-                child: Slider(
-                  key: const Key('reporterKeyHueSlider'),
-                  value: HSVColor.fromColor(
-                    Color(_reporterKeyPickerColor),
-                  ).hue,
-                  min: 0,
-                  max: 360,
-                  onChanged: _reporterBusy
-                      ? null
-                      : (v) {
-                          setState(() {
-                            _reporterKeyPickerColor =
-                                HSVColor.fromAHSV(1, v, 0.85, 1)
-                                    .toColor()
-                                    .toARGB32();
-                          });
-                        },
-                  onChangeEnd: _reporterBusy
-                      ? null
-                      : (v) {
-                          _applyReporterKey(
-                            _reporterKeyPickerColor,
-                            project.reporterKeyTolerance,
-                          );
-                        },
-                ),
-              ),
-            ],
-          ),
-          if (_reporterKeyPickArmed && sourcePath != null) ...[
-            const SizedBox(height: 8),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final boxW = constraints.maxWidth;
-                const boxH = 180.0;
-                return GestureDetector(
-                  key: const Key('reporterKeyDropper'),
-                  onTapDown: (details) async {
-                    final img = _reporterKeySourceSize;
-                    if (img == null || img.width <= 0 || img.height <= 0) {
-                      return;
-                    }
-                    final scale =
-                        math.min(boxW / img.width, boxH / img.height);
-                    final dw = img.width * scale;
-                    final dh = img.height * scale;
-                    final ox = (boxW - dw) / 2;
-                    final oy = (boxH - dh) / 2;
-                    final fx = (details.localPosition.dx - ox) / dw;
-                    final fy = (details.localPosition.dy - oy) / dh;
-                    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
-                    final argb = await LogoKeyService.sampleImagePixel(
-                      File(sourcePath),
-                      fx,
-                      fy,
-                    );
-                    if (!mounted || argb == null) return;
-                    setState(() => _reporterKeyPickArmed = false);
-                    await _applyReporterKey(
-                      argb,
-                      project.reporterKeyTolerance,
-                    );
-                  },
-                  child: Container(
-                    width: boxW,
-                    height: boxH,
-                    decoration: BoxDecoration(
-                      color: TjProTheme.motionPanel,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: const Color(0xFFFFC800)),
-                    ),
-                    child: Image.file(
-                      File(sourcePath),
-                      fit: BoxFit.contain,
-                    ),
-                  ),
-                );
-              },
-            ),
-          ],
-        ],
-      ],
-    );
-  }
 
   /// Point #43: key the reporter photo's [argb] background out
   /// (from the un-keyed source) into a fresh copy and point
@@ -10620,10 +11017,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       return;
     }
     setState(() => _reporterBusy = false);
-    await _applyReporterKey(
-      detection.argb,
-      project.reporterKeyTolerance,
-    );
+    await _applyReporterKey(detection.argb, project.reporterKeyTolerance);
   }
 
   /// Point #43: undo the reporter chroma key — the photo goes
@@ -10638,8 +11032,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       project.reporterKeySourcePath = null;
       project.reporterKeyColor = null;
       _reporterKeyPickArmed = false;
-      _reporterStatus =
-          'Background key removed — the original photo is back.';
+      _reporterStatus = 'Background key removed — the original photo is back.';
     });
     _scheduleSave();
   }
@@ -10670,8 +11063,9 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                 child: Text(_recording ? 'Stop' : 'Record'),
               ),
               style: FilledButton.styleFrom(
-                backgroundColor:
-                    _recording ? Colors.redAccent : const Color(0xFFFFC800),
+                backgroundColor: _recording
+                    ? Colors.redAccent
+                    : const Color(0xFFFFC800),
                 foregroundColor: _recording ? Colors.white : Colors.black,
                 padding: const EdgeInsets.symmetric(vertical: 13),
                 shape: RoundedRectangleBorder(
@@ -10725,8 +11119,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           padding: EdgeInsets.only(top: 8),
           child: Row(
             children: [
-              Icon(Icons.fiber_manual_record,
-                  color: Colors.redAccent, size: 14),
+              Icon(
+                Icons.fiber_manual_record,
+                color: Colors.redAccent,
+                size: 14,
+              ),
               SizedBox(width: 6),
               Expanded(
                 child: Text(
@@ -10738,12 +11135,6 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ),
         ),
       const _NsSection('music', 'Music', Icons.audiotrack_outlined),
-      const SizedBox(height: 16),
-      const Text(
-        'Background Music',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
-      const SizedBox(height: 4),
       Text(
         _selectedMusicLabel(project),
         key: const Key('audioMusicStatus'),
@@ -10760,7 +11151,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             ChoiceChip(
               key: const Key('audioMusic-none'),
               label: const Text('None'),
-              selected: project.backgroundMusicAsset == null &&
+              selected:
+                  project.backgroundMusicAsset == null &&
                   project.storeMusicPath == null,
               onSelected: (_) {
                 setState(() {
@@ -10776,8 +11168,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               ChoiceChip(
                 key: Key('audioMusic-${track.id}'),
                 label: Text('${track.label} • FREE'),
-                selected: project.backgroundMusicAsset ==
-                        track.assetPath &&
+                selected:
+                    project.backgroundMusicAsset == track.assetPath &&
                     project.storeMusicPath == null,
                 onSelected: (_) {
                   setState(() {
@@ -10797,53 +11189,63 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       // the music bed under the voiceover (sidechain) instead
       // of holding it at a fixed level. Default ON; OFF keeps
       // the pre-Build-13 fixed-level mix exactly.
-      SwitchListTile(
-        key: const Key('audioDuckingSwitch'),
-        secondary: Image.asset(
-          'assets/ns_icons/ducking.png',
-          width: 26,
-          height: 26,
-          errorBuilder: (context, error, stack) =>
-              const Icon(Icons.graphic_eq, size: 22),
-        ),
-        title: const Text('Auto Ducking (music under the voice)'),
-        subtitle: const Text(
-          'The music under the voiceover lightens by itself',
-        ),
-        value: project.musicDucking,
-        onChanged: (v) {
-          setState(() => project.musicDucking = v);
-          _scheduleSave();
-        },
+      // §10 Item A (P3): the SwitchListTile was 236 px tall
+      // (its title + subtitle wrapped to 5 lines in a wide
+      // font) — a compact row with the same key, icon and
+      // labels instead.
+      Row(
+        children: [
+          Image.asset(
+            'assets/ns_icons/ducking.png',
+            width: 26,
+            height: 26,
+            errorBuilder: (context, error, stack) =>
+                const Icon(Icons.graphic_eq, size: 22),
+          ),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Auto Ducking', style: TextStyle(fontSize: 14)),
+                Text(
+                  'Music lightens under the voiceover',
+                  style: TextStyle(color: Colors.grey, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            key: const Key('audioDuckingSwitch'),
+            value: project.musicDucking,
+            onChanged: (v) {
+              setState(() => project.musicDucking = v);
+              _scheduleSave();
+            },
+          ),
+        ],
       ),
-      const SizedBox(height: 14),
-      const Text(
-        'Store Music & Sounds',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
-      const SizedBox(height: 6),
+      const _NsSection('store', 'Store', Icons.store_outlined),
       // Build 12 (point #9a): the user's owned Online Store
       // audio — playable here through the store's ONE preview
       // player (no second player) and selectable as the
       // project's background music.
       if (_storeAudioItems.isEmpty)
-        Row(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Expanded(
-              child: Text(
-                'No store audio owned yet — take music / sound effects '
-                'take music / a sound effect from the Store; it will come here.',
-                style: TextStyle(color: Colors.grey, fontSize: 12),
-              ),
+            const Text(
+              'No store audio owned yet — get music or sound '
+              'effects from the Store.',
+              style: TextStyle(color: Colors.grey, fontSize: 12),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(height: 8),
             OutlinedButton(
               key: const Key('audioStoreOpenButton'),
               onPressed: () async {
                 await Navigator.of(context).push(
                   MaterialPageRoute(
-                    builder: (_) =>
-                        const StoreScreen(initialCategory: 'Music'),
+                    builder: (_) => const StoreScreen(initialCategory: 'Music'),
                   ),
                 );
                 unawaited(_loadStoreAudio());
@@ -10853,8 +11255,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ],
         )
       else
-        for (final owned in _storeAudioItems)
-          _storeAudioRow(project, owned),
+        for (final owned in _storeAudioItems) _storeAudioRow(project, owned),
     ]);
   }
 
@@ -10866,8 +11267,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       return 'Selected: ${project.storeMusicName ?? 'Store music'} '
           '(Store)';
     }
-    final track =
-        BuiltInNewsMusic.fromAsset(project.backgroundMusicAsset);
+    final track = BuiltInNewsMusic.fromAsset(project.backgroundMusicAsset);
     if (track != null) return 'Selected: ${track.label} (built-in)';
     return 'Selected: no music';
   }
@@ -10890,17 +11290,15 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             valueListenable: StoreAudioPreviewPlayer.instance.state,
             builder: (context, state, _) {
               final isThis = state.itemId == owned.id;
-              final playing =
-                  isThis && state.phase == StoreAudioPhase.playing;
-              final loading =
-                  isThis && state.phase == StoreAudioPhase.loading;
+              final playing = isThis && state.phase == StoreAudioPhase.playing;
+              final loading = isThis && state.phase == StoreAudioPhase.loading;
               return IconButton(
                 key: Key('audioStorePlay-${owned.id}'),
                 onPressed: loading
                     ? null
                     : () => unawaited(
-                          StoreAudioPreviewPlayer.instance.toggle(item),
-                        ),
+                        StoreAudioPreviewPlayer.instance.toggle(item),
+                      ),
                 icon: loading
                     ? const SizedBox(
                         width: 20,
@@ -10924,8 +11322,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               style: TextStyle(
                 fontSize: 13,
                 color: selected ? const Color(0xFFFFC800) : null,
-                fontWeight:
-                    selected ? FontWeight.bold : FontWeight.normal,
+                fontWeight: selected ? FontWeight.bold : FontWeight.normal,
               ),
             ),
           ),
@@ -10987,17 +11384,19 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// generate button at all.
   Widget _voicePanel(NewsProject project) {
     return _panelShell('Voice', [
-      const _NsSection('create', 'Create', Icons.record_voice_over_outlined),
-      const Text(
-        'Tehreer — voice isi se banegi',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
-      const SizedBox(height: 6),
+      // §10 Item A (P2): Create was ~490 px — Text / Voices /
+      // Adjust / Music sections now. The player moves to Adjust
+      // (it previews the voice the sliders tune); Music keeps
+      // only its two switches. The brief's "Music keeps the
+      // player" cannot hold — one player cannot sit in two
+      // sections — and Music with the player would still
+      // scroll. All keys and controllers are unchanged.
+      const _NsSection('text', 'Text', Icons.text_fields_outlined),
       TextField(
         key: const Key('voiceTehreerField'),
         controller: _tehreerController,
-        maxLines: 3,
-        minLines: 3,
+        maxLines: 2,
+        minLines: 2,
         textAlign: TextAlign.right,
         textDirection: TextDirection.rtl,
         decoration: const InputDecoration(
@@ -11008,49 +11407,45 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         // whole Maker no longer rebuilds on every keystroke.
         onChanged: (_) => _textFieldChanged(),
       ),
-      const SizedBox(height: 10),
-      SizedBox(
-        width: double.infinity,
-        child: FilledButton.icon(
-          key: const Key('voiceBuildButton'),
-          onPressed: _voiceBusy ? null : _buildSelectedVoice,
-          icon: const Icon(Icons.record_voice_over, size: 19),
-          label: Text(_voiceBusy ? 'Creating voice…' : 'Voice banayein'),
-          style: FilledButton.styleFrom(
-            backgroundColor: const Color(0xFFFFC800),
-            foregroundColor: Colors.black,
-            padding: const EdgeInsets.symmetric(vertical: 13),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
+      const SizedBox(height: 8),
+      // The two build actions side by side — stacked, the
+      // section was ~200 px. The offline label is shortened
+      // to 'Device Voice'; the button is the on-device
+      // fallback, and the note it carried is gone (the
+      // English-only limit is in the label itself).
+      Row(
+        children: [
+          Expanded(
+            child: FilledButton.icon(
+              key: const Key('voiceBuildButton'),
+              onPressed: _voiceBusy ? null : _buildSelectedVoice,
+              icon: const Icon(Icons.record_voice_over, size: 19),
+              label: Text(_voiceBusy ? 'Creating voice…' : 'Voice banayein'),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFFFC800),
+                foregroundColor: Colors.black,
+                padding: const EdgeInsets.symmetric(vertical: 13),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
             ),
           ),
-        ),
+          const SizedBox(width: 8),
+          // v1.31.0: offline English voiceover — the phone's own
+          // system voice, no internet and no coins. English only;
+          // an Urdu script still needs the Gemini voice above.
+          Expanded(
+            child: OutlinedButton.icon(
+              key: const Key('voiceOfflineButton'),
+              onPressed: _voiceBusy ? null : _buildOfflineVoice,
+              icon: const Icon(Icons.phone_android, size: 19),
+              label: const Text('Device Voice'),
+            ),
+          ),
+        ],
       ),
-      const SizedBox(height: 8),
-      // v1.31.0: offline English voiceover — the phone's own
-      // system voice, no internet and no coins. English only;
-      // an Urdu script still needs the Gemini voice above.
-      SizedBox(
-        width: double.infinity,
-        child: OutlinedButton.icon(
-          key: const Key('voiceOfflineButton'),
-          onPressed: _voiceBusy ? null : _buildOfflineVoice,
-          icon: const Icon(Icons.phone_android, size: 19),
-          label: const Text('Device Voice (English) — offline'),
-        ),
-      ),
-      const SizedBox(height: 4),
-      const Text(
-        'Offline backup: your phone\'s own English voice. '
-        'Urdu scripts still need the Gemini voice.',
-        style: TextStyle(color: Colors.grey, fontSize: 12),
-      ),
-      const SizedBox(height: 14),
-      const Text(
-        'Choose a voice',
-        style: TextStyle(fontWeight: FontWeight.bold),
-      ),
-      const SizedBox(height: 6),
+      const _NsSection('voices', 'Voices', Icons.record_voice_over_outlined),
       // Grouped by engine: Gemini voices first ("Best for Urdu"),
       // then the rest ("Best for English") — same grouping as the
       // TTS Studio picker. Each group is one horizontal rail.
@@ -11067,7 +11462,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
             .where((v) => v.engine != StudioTtsEngine.gemini)
             .toList(),
       ),
-      const SizedBox(height: 8),
+      const _NsSection('adjust', 'Adjust', Icons.tune),
       // Build 12 (point #14h): the slider rows flex with the
       // panel width — the old fixed 200-wide slider squeezed
       // the label out on narrow phones.
@@ -11088,7 +11483,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ),
       ),
       _voiceSliderRow(
-        label: 'Pause (between sentences)',
+        label: 'Pause',
         valueText: '${project.voicePauseSec.toStringAsFixed(1)}s',
         slider: Slider(
           key: const Key('voicePauseSlider'),
@@ -11103,47 +11498,6 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           },
         ),
       ),
-      const _NsSection('music', 'Music', Icons.audiotrack_outlined),
-      // Build 12 (point #14f): the BACKGROUND MUSIC toggle —
-      // the Audio tool mein selected music (store item ya
-      // built-in track) export mein voiceover ke neeche lage
-      // ya na lage. Wired in ReelExportService step 2b.
-      SwitchListTile(
-        key: const Key('voiceMusicSwitch'),
-        title: const Text('Background music (in export)'),
-        subtitle: Text(
-          project.storeMusicPath != null
-              ? 'Music: ${project.storeMusicName ?? 'Store music'}'
-              : BuiltInNewsMusic.fromAsset(
-                        project.backgroundMusicAsset,
-                      ) !=
-                      null
-                  ? 'Music: ${BuiltInNewsMusic.fromAsset(project.backgroundMusicAsset)!.label}'
-                  : 'Music: none selected (choose from the Audio tool)',
-          style: const TextStyle(fontSize: 12),
-        ),
-        value: project.voiceMusicEnabled,
-        onChanged: (v) {
-          setState(() => project.voiceMusicEnabled = v);
-          _scheduleSave();
-        },
-      ),
-      // The OLD soft-pad control, kept as its own switch (no
-      // control removed): ye pad voice BANATE waqt TTS mix
-      // mein lagta hai — export bed se alag cheez hai.
-      SwitchListTile(
-        key: const Key('voicePadSwitch'),
-        title: const Text('Soft pad behind the AI voice'),
-        subtitle: const Text(
-          'Light music mixes while the voice is created',
-          style: TextStyle(fontSize: 12),
-        ),
-        value: project.voiceMusic,
-        onChanged: (v) {
-          setState(() => project.voiceMusic = v);
-          _scheduleSave();
-        },
-      ),
       if (_voiceBusy) ...[
         const SizedBox(height: 8),
         const LinearProgressIndicator(
@@ -11151,41 +11505,29 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           minHeight: 3,
         ),
       ],
-      // v1.5.0 (#18): the status line renders ONLY for a real
-      // status — the default 'No voice has been created yet.' text is NOT
-      // repeated here; the VoicePreviewPlayer's empty card below
-      // is the one place that message lives.
-      if (_voiceStatus != 'No voice has been created yet.') ...[
+      // §10 Item A: the three status lines (status / today's
+      // limit / Pro) collapse to ONE line — the first that
+      // applies — so the section stays in the viewport.
+      if (_voiceStatusLine != null) ...[
         const SizedBox(height: 8),
         Text(
-          _voiceStatus,
+          _voiceStatusLine!,
           key: const Key('voiceStatus'),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: const TextStyle(color: Colors.grey, fontSize: 12),
         ),
       ],
-      if (_voiceRemaining != null && _voiceRemaining != -1)
-        Padding(
-          padding: const EdgeInsets.only(top: 2),
-          child: Text(
-            'Today\'s voice limit: $_voiceRemaining / 5 left',
-            style: const TextStyle(color: Colors.grey, fontSize: 12),
-          ),
-        ),
-      if (ProService.instance.proActive)
-        Padding(
-          padding: const EdgeInsets.only(top: 2),
-          child: Text(
-            'Pro active: AI voice ki roz limit '
-            '${ProService.instance.limitFor(5, 25)}/day.',
-            style: const TextStyle(color: Colors.amber, fontSize: 12),
-          ),
-        ),
       const SizedBox(height: 8),
       VoicePreviewPlayer(
         filePath: project.voiceoverPath,
         durationSec: project.voiceoverDurationSec,
         voiceLabel: _selectedStudioVoice.label,
         regenerating: _voiceBusy,
+        // The shared player's empty text names the TTS
+        // Studio's "Text to Audio" pill and Record / Import —
+        // none of those exist in the Maker. Short, true here.
+        emptyMessage: 'No voice created yet.',
         onRegenerate: () {
           if (_selectedStudioVoice.engine == StudioTtsEngine.edge) {
             unawaited(_buildFreeTtsVoice());
@@ -11194,7 +11536,99 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           }
         },
       ),
+      const _NsSection('music', 'Music', Icons.audiotrack_outlined),
+      // Build 12 (point #14f): the BACKGROUND MUSIC toggle —
+      // the Audio tool mein selected music (store item ya
+      // built-in track) export mein voiceover ke neeche lage
+      // ya na lage. Wired in ReelExportService step 2b.
+      // Compact rows (title + subtitle left, switch right)
+      // instead of SwitchListTiles — the tiles were ~64 px
+      // each and the section scrolled.
+      Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Music in export',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  project.storeMusicPath != null
+                      ? 'Music: ${project.storeMusicName ?? 'Store music'}'
+                      : BuiltInNewsMusic.fromAsset(
+                              project.backgroundMusicAsset,
+                            ) !=
+                            null
+                      ? 'Music: ${BuiltInNewsMusic.fromAsset(project.backgroundMusicAsset)!.label}'
+                      : 'None selected — choose in the Audio tool',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            key: const Key('voiceMusicSwitch'),
+            value: project.voiceMusicEnabled,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onChanged: (v) {
+              setState(() => project.voiceMusicEnabled = v);
+              _scheduleSave();
+            },
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      // The OLD soft-pad control, kept as its own switch (no
+      // control removed): ye pad voice BANATE waqt TTS mix
+      // mein lagta hai — export bed se alag cheez hai.
+      Row(
+        children: [
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Soft pad', style: TextStyle(fontWeight: FontWeight.w600)),
+                Text(
+                  'Mixes while the voice is created',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            key: const Key('voicePadSwitch'),
+            value: project.voiceMusic,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onChanged: (v) {
+              setState(() => project.voiceMusic = v);
+              _scheduleSave();
+            },
+          ),
+        ],
+      ),
     ]);
+  }
+
+  /// §10 Item A: the Voice panel's status lines, collapsed to
+  /// the ONE that applies (status first, then today's limit,
+  /// then Pro) — the three stacked lines made the section
+  /// scroll. Exact strings, unchanged.
+  String? get _voiceStatusLine {
+    if (_voiceStatus != 'No voice has been created yet.') {
+      return _voiceStatus;
+    }
+    if (_voiceRemaining != null && _voiceRemaining != -1) {
+      return 'Today\'s voice limit: $_voiceRemaining / 5 left';
+    }
+    if (ProService.instance.proActive) {
+      return 'Pro active: AI voice ki roz limit '
+          '${ProService.instance.limitFor(5, 25)}/day.';
+    }
+    return null;
   }
 
   /// Captions panel: the karaoke-sync summary + the ONE
@@ -11215,33 +11649,27 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       'urdu_kasheeda_gold',
     ];
     return _panelShell('Captions', [
-      const _NsSection(
-        'captions',
-        'Captions',
-        Icons.closed_caption_outlined,
+      const _NsSection('captions', 'Captions', Icons.closed_caption_outlined),
+      Text(
+        project.subtitles.isEmpty
+            ? 'No subtitles yet — create the voiceover, '
+                  'then the subtitles will sync with its real length '
+                  'will be.'
+            : 'Subtitles: ${project.subtitles.length} lines'
+                  '${project.voiceoverDurationSec == null ? ' (basic split — voiceover se sync nahi)' : ' — voiceover se synced (${project.voiceoverDurationSec!.toStringAsFixed(1)}s)'}',
+        style: const TextStyle(color: Colors.grey, fontSize: 12),
       ),
-      Row(
-        children: [
-          Expanded(
-            child: Text(
-              project.subtitles.isEmpty
-                  ? 'No subtitles yet — create the voiceover, '
-                      'then the subtitles will sync with its real length '
-                      'will be.'
-                  : 'Subtitles: ${project.subtitles.length} lines'
-                      '${project.voiceoverDurationSec == null ? ' (basic split — voiceover se sync nahi)' : ' — voiceover se synced (${project.voiceoverDurationSec!.toStringAsFixed(1)}s)'}',
-              style: const TextStyle(color: Colors.grey, fontSize: 12),
-            ),
-          ),
-          const SizedBox(width: 8),
-          OutlinedButton(
-            key: const Key('captionsButton'),
-            onPressed: _openCaptions,
-            child: const Text('Captions →'),
-          ),
-        ],
+      const SizedBox(height: 8),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: OutlinedButton(
+          key: const Key('captionsButton'),
+          onPressed: _openCaptions,
+          child: const Text('Captions →'),
+        ),
       ),
       const SizedBox(height: 10),
+      const _NsSection('timing', 'Timing', Icons.timelapse_outlined),
       // Build 13 (point #16): the timing-source line — honest
       // labelling of WHERE the word timings came from, with the
       // stale badge when the script/voiceover changed after a
@@ -11263,13 +11691,13 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
               key: const Key('captionTimingStatus'),
               project.captionTimingsStale
                   ? 'Timings: they were REAL (Whisper) — the script or '
-                      'the voiceover changed; apply Real '
-                      'apply the timings.'
+                        'the voiceover changed; apply Real '
+                        'apply the timings.'
                   : project.captionTimingSource == 'whisper'
-                      ? 'Timings: REAL (Whisper) — every word at its '
-                          'at its real time.'
-                      : 'Timings: ESTIMATE — voiceover ki length '
-                          'has been estimated from it.',
+                  ? 'Timings: REAL (Whisper) — every word at its '
+                        'at its real time.'
+                  : 'Timings: ESTIMATE — voiceover ki length '
+                        'has been estimated from it.',
               style: TextStyle(
                 color: project.captionTimingsStale
                     ? const Color(0xFFFFC800)
@@ -11281,12 +11709,14 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ],
       ),
       const SizedBox(height: 8),
+      const _NsSection('align', 'Align', Icons.hearing_outlined),
       Row(
         children: [
           Expanded(
             child: OutlinedButton.icon(
               key: const Key('captionsAlignButton'),
-              onPressed: _alignBusy ||
+              onPressed:
+                  _alignBusy ||
                       project.voiceoverPath == null ||
                       project.subtitles.isEmpty
                   ? null
@@ -11299,16 +11729,14 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
                     )
                   : const Icon(Icons.hearing_outlined, size: 17),
               label: Text(
-                _alignBusy
-                    ? 'Whisper is listening…'
-                    : 'Asal timings (Whisper)',
+                _alignBusy ? 'Whisper is listening…' : 'Asal timings (Whisper)',
               ),
             ),
           ),
         ],
       ),
       const _NsSection('style', 'Style', Icons.style),
-      const SizedBox(height: 14),
+      const SizedBox(height: 8),
       const Text(
         'Dynamic Captions (CapCut style)',
         style: TextStyle(fontWeight: FontWeight.bold),
@@ -11334,25 +11762,62 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         ),
       ),
       const SizedBox(height: 6),
+      const _NsSection('about', 'About', Icons.info_outline),
       Text(
         project.voiceoverDurationSec == null
             ? 'Every word has its own time — after the voiceover is created '
-                'after it, the subtitles sync with its REAL length '
-                'happen, then this style will burn word-by-'
-                'word burn. Right now the timings are estimates.'
+                  'after it, the subtitles sync with its REAL length '
+                  'happen, then this style will burn word-by-'
+                  'word burn. Right now the timings are estimates.'
             : 'Word timings voiceover ki real length se synced '
-                'they are — in the export this style will highlight / pop every word at its '
-                'time.',
+                  'they are — in the export this style will highlight / pop every word at its '
+                  'time.',
         style: const TextStyle(color: Colors.grey, fontSize: 12),
       ),
     ]);
   }
 
-  /// Export panel: the Library Transition picker (#52 — applied
-  /// between the clips in the export) + the real ReelExportCard
-  /// + the ONE SEO entry (moved here from the old bottom row).
+  /// Export panel (Bug 5): the Library Transition picker (#52 —
+  /// applied between the clips in the export) + the export form
+  /// embedded in place — no second page, Export starts the file
+  /// directly from the panel — + the poster actions. Bug 6: the
+  /// SEO button is gone — it was an unrelated door out of export;
+  /// SEO lives nowhere in this panel.
+  ///
+  /// §10 Item A: the form is split across drill-down sections
+  /// (Export / Quality / Options / Transition / Music / Poster /
+  /// More) so no section scrolls in the short panel host. The
+  /// form's state lives in one session [_exportController]
+  /// (settings + live progress survive section switches; the
+  /// export itself stays owned by NewsExportManager). The parts
+  /// are the same widgets the whole-form [ExportPanelContent]
+  /// stacks for the AI Maker (ReelExportCard), so the two never
+  /// drift. 'More' is just the frame-export action + the intro
+  /// state row — no SEO, no second page.
   Widget _exportPanel(ChannelPreset preset, NewsProject project) {
+    final controller = _exportController ??= ExportPanelController(
+      project: project,
+      preset: preset,
+    );
+    controller.bind(project: project, preset: preset);
     return _panelShell('Export', [
+      const _NsSection('export', 'Export', Icons.outbox_outlined),
+      ExportActionView(controller: controller),
+      const SizedBox(height: 12),
+      ExportEstimateView(controller: controller),
+      const _NsSection('quality', 'Quality', Icons.hd_outlined),
+      ExportQualityPicker(controller: controller),
+      const SizedBox(height: 16),
+      ExportAspectPicker(controller: controller),
+      const _NsSection('options', 'Options', Icons.tune_outlined),
+      ExportFpsAudioRow(controller: controller),
+      const SizedBox(height: 8),
+      ExportVideoBitratePicker(controller: controller),
+      const _NsSection(
+        'transition',
+        'Transition',
+        Icons.auto_awesome_motion_outlined,
+      ),
       const Text(
         'Transition (Library) — between clips',
         style: TextStyle(fontWeight: FontWeight.bold),
@@ -11368,8 +11833,12 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         },
         emptyNote: 'No Library transition yet.',
       ),
-      const SizedBox(height: 16),
-      ReelExportCard(project: project, preset: preset),
+      const _NsSection('music', 'Music', Icons.music_note_outlined),
+      ExportMusicPicker(project: project),
+      const _NsSection('poster', 'Poster', Icons.image_outlined),
+      ExportPosterContent(project: project, preset: preset),
+      const _NsSection('more', 'More', Icons.more_horiz_outlined),
+      const ExportIntroRow(),
       const SizedBox(height: 12),
       // Build 5 (v1.5.7): the retired Template & Studio screen's
       // bottom button, renamed to what it is (a template FRAME /
@@ -11395,17 +11864,6 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           ),
         ),
       ),
-      const SizedBox(height: 12),
-      FilledButton.icon(
-        key: const Key('seoButton'),
-        onPressed: _openSeo,
-        icon: const Icon(Icons.trending_up_outlined, size: 18),
-        label: const Text('SEO →'),
-        style: FilledButton.styleFrom(
-          backgroundColor: const Color(0xFFFFC800),
-          foregroundColor: Colors.black,
-        ),
-      ),
     ]);
   }
 
@@ -11429,8 +11887,8 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         templateKind: kind == kTemplateBreaking
             ? 'breaking'
             : kind == kTemplateClassic
-                ? 'classic'
-                : 'final',
+            ? 'classic'
+            : 'final',
         preset: preset,
         breakingTemplate: kind == kTemplateBreaking
             ? BreakingTemplate.fromPreset(preset)
@@ -11475,12 +11933,15 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     // async error — a CrashGuard banner source. Fail-soft: the
     // pickers simply stay empty, like the font branch above.
     try {
-      final styles =
-          await LibraryService.instance.listItems(LibraryConfig.textStyles);
-      final transitions =
-          await LibraryService.instance.listItems(LibraryConfig.transitions);
-      final effects =
-          await LibraryService.instance.listItems(LibraryConfig.effects);
+      final styles = await LibraryService.instance.listItems(
+        LibraryConfig.textStyles,
+      );
+      final transitions = await LibraryService.instance.listItems(
+        LibraryConfig.transitions,
+      );
+      final effects = await LibraryService.instance.listItems(
+        LibraryConfig.effects,
+      );
       if (!mounted) return;
       setState(() {
         _textStyles = styles;
@@ -11518,10 +11979,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          header,
-          style: const TextStyle(fontWeight: FontWeight.bold),
-        ),
+        Text(header, style: const TextStyle(fontWeight: FontWeight.bold)),
         const SizedBox(height: 6),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
@@ -11561,9 +12019,7 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
           // Build 12 (design law): the selected voice chip
           // takes the gold accent with black text — the violet
           // selection fill is gone from the Maker.
-          color: selected
-              ? const Color(0xFFFFC800)
-              : TjProTheme.motionPanel,
+          color: selected ? const Color(0xFFFFC800) : TjProTheme.motionPanel,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: selected ? const Color(0xFFFFC800) : Colors.white24,
@@ -11624,10 +12080,7 @@ class _CheckerboardPainter extends CustomPainter {
     for (var y = 0; y * cell < size.height; y++) {
       for (var x = 0; x * cell < size.width; x++) {
         if ((x + y).isEven) continue;
-        canvas.drawRect(
-          Rect.fromLTWH(x * cell, y * cell, cell, cell),
-          light,
-        );
+        canvas.drawRect(Rect.fromLTWH(x * cell, y * cell, cell, cell), light);
       }
     }
   }
@@ -11652,8 +12105,7 @@ class _NsRulerPainter extends CustomPainter {
     final tick = Paint()..color = const Color(0xFF3A4150);
     for (var s = 0.0; s <= totalSec + 0.001; s += step) {
       final x = s * pps;
-      canvas.drawLine(
-          Offset(x, size.height - 5), Offset(x, size.height), tick);
+      canvas.drawLine(Offset(x, size.height - 5), Offset(x, size.height), tick);
       final tp = TextPainter(
         text: TextSpan(
           text: _label(s, step),

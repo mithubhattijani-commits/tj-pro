@@ -139,6 +139,8 @@ class FirstRunPrepService {
     'fns_mosaic': 'Artistic style — Mosaic',
     'fns_rain': 'Artistic style — Rain',
     'rnnoise_models': 'Noise reduction model (RNNoise)',
+    // DFN3 (DeepFilterNet 3) — Voice Enhance upgrade.
+    'dfn3': 'Voice enhance model (DeepFilterNet 3)',
     // v1.30.0 — free photo upgrades (packs registered in
     // ModelPackService; the prep list derives from the registry,
     // so they join automatically — these labels only name them).

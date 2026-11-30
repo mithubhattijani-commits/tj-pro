@@ -43,6 +43,12 @@ const Map<String, (String, String)> kEngineInfo = {
     'Photo artistic style',
   ),
   'rnnoise_models': ('Noise Reduction (RNNoise)', 'Voice noise reduction'),
+  // DFN3 (DeepFilterNet 3) — Voice Enhance upgrade: AI denoise +
+  // dereverb, replaces RNNoise as the default enhance path.
+  'dfn3': (
+    'Voice Enhance (DeepFilterNet 3)',
+    'AI voice cleanup — denoise + dereverb',
+  ),
   // v1.30.0 — free photo upgrades (downloadable packs, fetched
   // once, then offline). Sizes are the exact pinned bytes from
   // ModelPackService.packs.

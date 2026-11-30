@@ -18,12 +18,15 @@ import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../live/news_template.dart';
+import '../../live/parity_template.dart';
 import '../../services/asset_download_service.dart';
 import '../breaking_templates.dart';
 import '../channel_preset.dart';
+import '../element_override.dart';
 import '../watermark.dart';
 import 'nigraan_final_preview.dart';
 import 'pip_inset.dart';
+import 'reporter_overlay.dart';
 import 'rotating_logo.dart';
 
 bool _hasArabic(String text) =>
@@ -165,7 +168,9 @@ Widget _lowerThirdBox({
 
 /// Full breaking-template preview (9:16 frame): banner + chip +
 /// headline, scrolling ticker, logo bug + capsule, lower third,
-/// interview plate, category chip, intro/outro markers, PIP inset.
+/// interview plate, category chip, intro/outro markers, PIP inset,
+/// reporter block (Bug 8 — the export draws it for Breaking
+/// projects too, so the preview draws the same composition).
 class BreakingTemplatePreview extends StatelessWidget {
   const BreakingTemplatePreview({
     super.key,
@@ -174,6 +179,10 @@ class BreakingTemplatePreview extends StatelessWidget {
     this.fontReady = false,
     this.height = 320,
     this.aspectRatio = 9 / 16,
+    this.reporterPhotoPath,
+    this.reporterName,
+    this.reporterFontFamily,
+    this.elementOverrides = const {},
   });
 
   final BreakingTemplate template;
@@ -186,6 +195,17 @@ class BreakingTemplatePreview extends StatelessWidget {
   /// height-fractions, so only the width follows it.
   final double aspectRatio;
 
+  /// Reporter block (Bug 8): photo + name, drawn from the shared
+  /// ParityGeometry reporter rects — the same composition the
+  /// export post-pass draws. Null/empty when no reporter is set.
+  final String? reporterPhotoPath;
+  final String? reporterName;
+  final String? reporterFontFamily;
+
+  /// Per-element manual overrides (News Maker) — only the
+  /// reporter's hidden flag is read here.
+  final Map<String, ElementOverride> elementOverrides;
+
   String? _kasheeda(String text) =>
       fontReady && _hasArabic(text)
           ? AssetDownloadService.kasheedaFamily
@@ -195,6 +215,26 @@ class BreakingTemplatePreview extends StatelessWidget {
   Widget build(BuildContext context) {
     final h = height;
     final w = h * aspectRatio;
+    final landscape = aspectRatio >= 1;
+    // Bug 8: the Reporter block — the export draws it for
+    // Breaking projects (step 5c), so the preview draws it too,
+    // from the same ParityGeometry rects (reference 1080×1920
+    // portrait, 1920×1080 landscape, scaled to this frame). A
+    // name without a photo still renders its ribbon.
+    final isFinal3 = preset.finalIs3Ribbon;
+    final g = ParityGeometry(
+      landscape ? 1920 : 1080,
+      landscape ? 1080 : 1920,
+      variant:
+          isFinal3 ? ParityVariant.final3 : ParityVariant.classic2,
+      overrides: elementOverrides,
+    );
+    final scaleW = w / g.width;
+    final scaleH = h / g.height;
+    final showReporter =
+        ((reporterPhotoPath != null && reporterPhotoPath!.isNotEmpty) ||
+                (reporterName ?? '').trim().isNotEmpty) &&
+            !overrideFor(elementOverrides, NewsElement.reporter).hidden;
     final isCombo =
         template.variant == BreakingVariant.breakingTickerCombo;
     final bannerH = switch (template.variant) {
@@ -634,6 +674,40 @@ class BreakingTemplatePreview extends StatelessWidget {
               preset: preset,
               frameWidth: w,
               frameHeight: h,
+            ),
+          // Bug 8: the Reporter block (same composition as the
+          // Final preview and the export post-pass).
+          if (showReporter)
+            Positioned.fromRect(
+              rect: Rect.fromLTWH(
+                g.reporterBlockRect.left * scaleW,
+                g.reporterBlockRect.top * scaleH,
+                g.reporterBlockRect.width * scaleW,
+                g.reporterBlockRect.height * scaleH,
+              ),
+              child: ReporterOverlay(
+                photoRect: Rect.fromLTWH(
+                  (g.reporterPhotoRect.left -
+                          g.reporterBlockRect.left) *
+                      scaleW,
+                  (g.reporterPhotoRect.top - g.reporterBlockRect.top) *
+                      scaleH,
+                  g.reporterPhotoRect.width * scaleW,
+                  g.reporterPhotoRect.height * scaleH,
+                ),
+                plateRect: Rect.fromLTWH(
+                  (g.reporterPlateRect.left -
+                          g.reporterBlockRect.left) *
+                      scaleW,
+                  (g.reporterPlateRect.top - g.reporterBlockRect.top) *
+                      scaleH,
+                  g.reporterPlateRect.width * scaleW,
+                  g.reporterPlateRect.height * scaleH,
+                ),
+                photoPath: reporterPhotoPath ?? '',
+                name: reporterName ?? '',
+                fontFamily: reporterFontFamily,
+              ),
             ),
         ],
       ),

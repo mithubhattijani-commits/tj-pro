@@ -32,7 +32,7 @@ void main() {
       );
       expect(kEngineInfo[pack.id]!.$1.isNotEmpty, isTrue);
     }
-    expect(ModelPackService.packs.length, 15);
+    expect(ModelPackService.packs.length, 16);
   });
 
   testWidgets('Engines screen lists every engine with status + size',
@@ -80,8 +80,8 @@ void main() {
         break;
       }
     }
-    expect(find.textContaining('0 of 15 engines downloaded'), findsOneWidget);
-    expect(find.textContaining('659.8 MB'), findsOneWidget);
+    expect(find.textContaining('0 of 16 engines downloaded'), findsOneWidget);
+    expect(find.textContaining('668.0 MB'), findsOneWidget);
     expect(find.byKey(const Key('enginesDownloadAllButton')), findsOneWidget);
     // In the test env no pack is on disk: every row reports it.
     await tester.scrollUntilVisible(

@@ -74,6 +74,11 @@ class _ScrollingTickerTextState extends State<ScrollingTickerText>
   double _textWidth = 0;
   double _viewWidth = 0;
   String _measuredText = '';
+  // Bug 7: the loop value the animation was last (re)started with.
+  // A loop-only change must restart the animation — without this,
+  // flipping the ticker-loop switch after a one-shot pass finished
+  // did nothing (controller stayed parked at 1.0, text off-screen).
+  bool? _lastLoop;
 
   @override
   void initState() {
@@ -110,10 +115,12 @@ class _ScrollingTickerTextState extends State<ScrollingTickerText>
     )..layout();
     final changed = painter.width != _textWidth ||
         viewWidth != _viewWidth ||
-        _measuredText != widget.text;
+        _measuredText != widget.text ||
+        _lastLoop != widget.loop;
     _textWidth = painter.width;
     _viewWidth = viewWidth;
     _measuredText = widget.text;
+    _lastLoop = widget.loop;
     if (changed) _restart();
   }
 
@@ -1154,15 +1161,18 @@ class NigraanFinalPreview extends StatelessWidget {
               dateFirst: isFinal3,
               goldLine: !isFinal3,
               shortDate: isFinal3,
+              style: preset.resolvedCapsuleStyle,
+              imagePath: preset.capsuleImagePath,
             ),
           ),
           // v1.5.1 (fix #50): the Reporter block — photo + name
-          // plate on the side OPPOSITE the logo, from the shared
+          // ribbon on the side OPPOSITE the logo, from the shared
           // ParityGeometry reporter rects (the export post-pass
-          // draws the same composition). Only when a caller
-          // passes a reporter photo.
-          if (reporterPhotoPath != null &&
-              reporterPhotoPath!.isNotEmpty &&
+          // draws the same composition). Bug 8: a name WITHOUT a
+          // photo still renders its ribbon.
+          if (((reporterPhotoPath != null &&
+                      reporterPhotoPath!.isNotEmpty) ||
+                  (reporterName ?? '').trim().isNotEmpty) &&
               !repOv.hidden)
             Positioned.fromRect(
               rect: Rect.fromLTWH(
@@ -1190,7 +1200,7 @@ class NigraanFinalPreview extends StatelessWidget {
                   g.reporterPlateRect.width * scaleW,
                   g.reporterPlateRect.height * scaleH,
                 ),
-                photoPath: reporterPhotoPath!,
+                photoPath: reporterPhotoPath ?? '',
                 name: reporterName ?? '',
                 fontFamily: reporterFontFamily,
               ),
@@ -1364,7 +1374,10 @@ class _ParityLogoBox extends StatelessWidget {
 /// classic2: black at 67% alpha with a gold top line, TIME face
 /// first, full date (with year). final3: the reference's solid
 /// black date box (no gold line), DATE face first, short date
-/// (no year — the box is thin).
+/// (no year — the box is thin). §9: the bar, text colour, gold
+/// line and radius follow [style]; [imagePath] (the imported
+/// custom capsule) draws behind the text, falling back to the
+/// style's background when the file is missing.
 class _ParityCapsule extends StatefulWidget {
   const _ParityCapsule({
     required this.width,
@@ -1373,6 +1386,8 @@ class _ParityCapsule extends StatefulWidget {
     this.dateFirst = false,
     this.goldLine = true,
     this.shortDate = false,
+    required this.style,
+    this.imagePath,
   });
 
   final double width;
@@ -1381,6 +1396,13 @@ class _ParityCapsule extends StatefulWidget {
   final bool dateFirst;
   final bool goldLine;
   final bool shortDate;
+
+  /// The capsule's render style (variant-derived default when
+  /// the user picked none).
+  final CapsuleStyleDef style;
+
+  /// The imported custom capsule image, or null = built-in style.
+  final String? imagePath;
 
   @override
   State<_ParityCapsule> createState() => _ParityCapsuleState();
@@ -1410,54 +1432,83 @@ class _ParityCapsuleState extends State<_ParityCapsule> {
     final dateFamily = widget.fontReady
         ? AssetDownloadService.kasheedaFamily
         : null;
+    // §9: final3's thin strip never takes a gold line and keeps
+    // the small radius; classic2 takes the style's radius (the
+    // design default renders at 4 logical px, as before) and
+    // its gold line when the style has one. A missing custom
+    // image falls back to the variant-derived design default —
+    // the same rule the export uses — so preview and export
+    // can never disagree.
+    final imageOk = widget.imagePath != null &&
+        File(widget.imagePath!).existsSync();
+    final style = imageOk || widget.imagePath == null
+        ? widget.style
+        : CapsuleStyleDef.byId(null, isFinal3: widget.dateFirst);
+    final showGold = widget.goldLine && style.goldLine;
+    final radius = widget.goldLine ? style.radius * 0.5 : 2.0;
+    final textColor = Color(style.textColor);
+    final text = _showDate
+        ? FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              widget.shortDate
+                  ? parityShortUrduDate(now)
+                  : parityUrduDate(now),
+              style: TextStyle(
+                color: textColor,
+                fontSize: widget.height * 0.55,
+                fontFamily: dateFamily,
+              ),
+              maxLines: 1,
+              softWrap: false,
+            ),
+          )
+        // v1.5.1 (fix #41): the TIME face gets the same
+        // FittedBox the DATE face always had — the plain Text
+        // truncated the seconds ('08:08:5') whenever the
+        // capsule ran narrow.
+        : FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              parityTimeString(now),
+              style: TextStyle(
+                color: textColor,
+                fontSize: widget.height * 0.55,
+                fontWeight: FontWeight.bold,
+              ),
+              maxLines: 1,
+              softWrap: false,
+            ),
+          );
     return Container(
       width: widget.width,
       height: widget.height,
       decoration: BoxDecoration(
-        color: widget.goldLine
-            ? Colors.black.withValues(alpha: 0.67)
-            : Colors.black,
-        borderRadius: BorderRadius.circular(widget.goldLine ? 4 : 2),
-        border: widget.goldLine
+        color: Color(style.bgColor),
+        borderRadius: BorderRadius.circular(radius),
+        border: showGold
             ? const Border(
                 top: BorderSide(color: Color(0xFFF5C542), width: 2),
               )
             : null,
       ),
       alignment: Alignment.center,
-      child: _showDate
-          ? FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                widget.shortDate
-                    ? parityShortUrduDate(now)
-                    : parityUrduDate(now),
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: widget.height * 0.55,
-                  fontFamily: dateFamily,
+      child: Stack(
+        children: [
+          if (imageOk)
+            Positioned.fill(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(radius),
+                child: Image.file(
+                  File(widget.imagePath!),
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
                 ),
-                maxLines: 1,
-                softWrap: false,
-              ),
-            )
-          // v1.5.1 (fix #41): the TIME face gets the same
-          // FittedBox the DATE face always had — the plain Text
-          // truncated the seconds ('08:08:5') whenever the
-          // capsule ran narrow.
-          : FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                parityTimeString(now),
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: widget.height * 0.55,
-                  fontWeight: FontWeight.bold,
-                ),
-                maxLines: 1,
-                softWrap: false,
               ),
             ),
+          Center(child: text),
+        ],
+      ),
     );
   }
 }

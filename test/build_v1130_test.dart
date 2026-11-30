@@ -4,7 +4,7 @@
 //   plugin-call counting on the Unity channel (the pro_noads
 //   harness pattern) proving showExportAds shows exactly the
 //   mapped count and Pro still suppresses everything; and the
-//   REAL News Studio ExportScreen driven through a FAILED
+//   REAL News Studio export panel driven through a FAILED
 //   export, proving zero ad calls reach the plugin — with the
 //   pre-v1.13.0 code this same flow called showExportAds BEFORE
 //   the encode, so the plugin would have seen load+show calls.
@@ -41,7 +41,7 @@ import 'package:tj_pro/app_config.dart';
 import 'package:tj_pro/live/parity_template.dart';
 import 'package:tj_pro/main.dart';
 import 'package:tj_pro/news/channel_preset.dart';
-import 'package:tj_pro/news/export_screen.dart';
+import 'package:tj_pro/news/widgets/export_panel.dart';
 import 'package:tj_pro/news/news_maker_screen.dart';
 import 'package:tj_pro/news/news_project.dart';
 import 'package:tj_pro/services/coin_service.dart';
@@ -261,7 +261,7 @@ void main() {
     });
   });
 
-  group('G1 — NS ExportScreen: a FAILED export shows NO ad', () {
+  group('G1 — NS ExportPanel: a FAILED export shows NO ad', () {
     setUpAll(_installUnityMock);
     tearDownAll(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -280,9 +280,13 @@ void main() {
       );
       await tester.pumpWidget(
         MaterialApp(
-          home: ExportScreen(
-            project: project,
-            preset: ChannelPreset.nigraanTv(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ExportPanelContent(
+                project: project,
+                preset: ChannelPreset.nigraanTv(),
+              ),
+            ),
           ),
         ),
       );

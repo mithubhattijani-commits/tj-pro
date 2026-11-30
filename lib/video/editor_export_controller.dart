@@ -12,12 +12,14 @@ import 'package:share_plus/share_plus.dart';
 import '../app_config.dart';
 import '../live/news_template.dart';
 import '../news/breaking_templates.dart';
+import '../news/logo_parts.dart';
 import '../news/project_handoff.dart';
 import '../services/asset_download_service.dart';
 import '../services/export_settings.dart';
 import '../services/font_registry.dart';
 import '../services/export_death_watcher.dart';
 import '../services/logo_loop_service.dart';
+import '../services/logo_parts_service.dart';
 import '../live/parity_template.dart';
 import '../services/unity_ads_service.dart';
 import '../services/ffmpeg_service.dart';
@@ -1710,7 +1712,12 @@ class VideoEditorExportController {
                 String? movPath;
                 String? framesDir;
                 String? stillPath;
-                final mov = await svc.cachedLogoMov();
+                // Bugs 3+4 (R3-1): the cached .mov is consulted
+                // ONLY when no user logo was picked — a picked
+                // logo used to lose to the mov leg.
+                final mov = host.news.logoPath == null
+                    ? await svc.cachedLogoMov()
+                    : null;
                 if (mov != null) {
                   movPath = mov.path;
                 } else if (host.news.logoPath != null &&
@@ -1719,18 +1726,66 @@ class VideoEditorExportController {
                   // logo ROTATES in 3D exactly like the channel logo —
                   // generate its loop frames the same way the reel
                   // export does; the still is only a fallback.
+                  // Bugs 3+4: parts dispatch + the Logo panel's
+                  // cube settings (faces / tilt / speed /
+                  // direction / pedestal) instead of
+                  // default-only generateFrames.
                   try {
-                    final key = logoLoopCacheKey(
-                      logoFile: File(host.news.logoPath!),
-                    );
-                    final dirFrames = Directory(
-                      p.join(dir.path, 'logo_loop_$key'),
-                    );
-                    await LogoLoopService.generateFrames(
-                      logoFile: File(host.news.logoPath!),
-                      outDir: dirFrames,
-                    );
-                    framesDir = dirFrames.path;
+                    if (logoPartsAnimateAsParts(
+                      effPreset.logoParts,
+                      effPreset.logoPartsScene,
+                    )) {
+                      var stamp = 'nosrc';
+                      try {
+                        final stat =
+                            File(host.news.logoPath!).statSync();
+                        stamp =
+                            '${stat.size}:${stat.modified.millisecondsSinceEpoch}';
+                      } catch (_) {}
+                      final key = logoLoopCacheKey(
+                        logoFile: File(host.news.logoPath!),
+                        variant: logoPartsVariantKey(
+                          sourceStamp: stamp,
+                          parts: effPreset.logoParts,
+                          scene: effPreset.logoPartsScene,
+                        ),
+                      );
+                      final dirFrames = Directory(
+                        p.join(dir.path, 'logo_loop_$key'),
+                      );
+                      await LogoPartsService.generatePartsFrames(
+                        parts: effPreset.logoParts,
+                        outDir: dirFrames,
+                        scene: effPreset.logoPartsScene,
+                      );
+                      framesDir = dirFrames.path;
+                    } else {
+                      final key = logoLoopCacheKey(
+                        logoFile: File(host.news.logoPath!),
+                        variant: logoCubeVariantKey(
+                          facePaths: effPreset.logoCubeFacePaths,
+                          speedSec: effPreset.logoCubeSpeedSec,
+                          clockwise:
+                              effPreset.logoCubeDirection != 'ccw',
+                          tiltX: effPreset.logoCubeTilt,
+                          pedestal: effPreset.logoCubePedestal,
+                        ),
+                      );
+                      final dirFrames = Directory(
+                        p.join(dir.path, 'logo_loop_$key'),
+                      );
+                      await LogoLoopService.generateFrames(
+                        logoFile: File(host.news.logoPath!),
+                        outDir: dirFrames,
+                        facePaths: effPreset.logoCubeFacePaths,
+                        tiltX: effPreset.logoCubeTilt,
+                        speedSec: effPreset.logoCubeSpeedSec,
+                        clockwise:
+                            effPreset.logoCubeDirection != 'ccw',
+                        pedestal: effPreset.logoCubePedestal,
+                      );
+                      framesDir = dirFrames.path;
+                    }
                   } catch (_) {
                     stillPath = host.news.logoPath;
                   }
@@ -1738,10 +1793,13 @@ class VideoEditorExportController {
                 // final3 default logo (demo v4): the user's
                 // green-screen rotating-cube video — only when no
                 // user logo was picked (a picked logo keeps its
-                // generated-frames behaviour). Missing bundle →
-                // null → the existing path (fail soft).
+                // generated-frames behaviour) and no .mov won
+                // either. Missing bundle → null → the existing
+                // path (fail soft).
                 String? gsPath;
                 if (effPreset.finalIs3Ribbon &&
+                    host.news.logoPath == null &&
+                    movPath == null &&
                     framesDir == null &&
                     stillPath == null) {
                   final gs = await svc.ensureLogoGsFile();

@@ -682,21 +682,17 @@ void main() {
         'Store door (point #9a)', (tester) async {
       await pumpMaker(tester);
       await _openTool(tester, 'audio');
-      // Point #42: music + store live in the Music section.
+      // §10 Item A (P3): the store moved out of Music into
+      // its own Store section — the built-in chips stay here.
       await _openSection(tester, 'music');
-      await tester.drag(
-        find.byKey(const Key('makerPanel-audio')),
-        const Offset(0, -300),
-      );
-      await _frames(tester);
-      expect(
-        find.byKey(const Key('audioStoreOpenButton')),
-        findsOneWidget,
-      );
-      // The built-in music selection lives here now too.
       expect(find.byKey(const Key('audioMusic-none')), findsOneWidget);
       expect(
         find.byKey(const Key('audioMusic-news_music_1')),
+        findsOneWidget,
+      );
+      await _openSection(tester, 'store');
+      expect(
+        find.byKey(const Key('audioStoreOpenButton')),
         findsOneWidget,
       );
     });
@@ -729,14 +725,9 @@ void main() {
       });
       await _frames(tester);
       await _openTool(tester, 'audio');
-      // Point #42: the store section lives in the Music
-      // section now — open it, then scroll to the item.
-      await _openSection(tester, 'music');
-      await tester.drag(
-        find.byKey(const Key('makerPanel-audio')),
-        const Offset(0, -300),
-      );
-      await _frames(tester);
+      // §10 Item A (P3): the store rows moved out of Music
+      // into their own Store section.
+      await _openSection(tester, 'store');
       expect(
         find.byKey(const Key('audioStorePlay-store-audio-1')),
         findsOneWidget,
@@ -749,6 +740,8 @@ void main() {
       await _frames(tester);
       expect(project.storeMusicPath, musicFile.path);
       expect(project.storeMusicName, 'Epic News Bed');
+      // The selection status line lives in the Music section.
+      await _openSection(tester, 'music');
       expect(
         find.byKey(const Key('audioMusicStatus')),
         findsOneWidget,
@@ -785,9 +778,15 @@ void main() {
       await pumpMaker(tester);
       await _openTool(tester, 'logo');
       expect(find.byKey(const Key('logoSourceToggle')), findsOneWidget);
+      // §10 Item A (P4): the pick button + status live in the
+      // Source section now.
+      await _openSection(tester, 'source');
       expect(find.byKey(const Key('logoPickButton')), findsOneWidget);
+      // The toggle lives in the Logo section.
+      await _openSection(tester, 'logo');
       await tester.tap(find.text('Video logo'));
       await _frames(tester);
+      await _openSection(tester, 'source');
       expect(
         find.byKey(const Key('logoVideoPickButton')),
         findsOneWidget,

@@ -7,30 +7,28 @@
 /// rejects arnndn, it falls back to the built-in `afftdn` FFT
 /// denoiser — a weaker but always-present path.
 ///
-/// [enhanceVoice] — DeepFilterNet3 DECISION (read before changing):
-/// the DFN3 ONNX graphs were inspected for this build
-/// (tool-tests/05-audio-rife/deepfilternet/DeepFilterNet3_onnx.tar.gz):
-///   enc.onnx     in  feat_erb [1,1,S,32] + feat_spec [1,2,S,96]
-///                out e0..e3 skips, emb [.,S,.], c0, lsnr
-///   erb_dec.onnx in  emb [1,S,512] + e0..e3 -> ERB mask [.,1,S,32]
-///   df_dec.onnx  in  emb + c0 -> coefs [.,S,.,10] + alpha
-///   config.ini   sr 48000, fft_size 960, hop_size 480, nb_erb 32,
-///                nb_df 96, df_order 5, df_lookahead 2, norm_tau 1
-/// A faithful port needs the OFFICIAL feature pipeline around those
-/// graphs: the exact ERB filterbank matrix, the running mean/var
-/// feature normalization states, the ERB->FFT gain interpolation,
-/// and the deep-filtering stage applying the predicted complex
-/// coefficients over 5 frames with lookahead + alpha blending,
-/// inside a 48 kHz STFT/ISTFT with the model's window. None of that
-/// can be verified against the official runtime from this build
-/// environment, and a subtly wrong DSP port would silently corrupt
-/// users' audio — so per the build contract's rule ("never ship a
-/// guessed DSP port"), [enhanceVoice] ships an ffmpeg chain instead:
-/// high-pass -> afftdn denoise -> presence EQ -> gentle compression
-/// -> loudnorm. v1.33.0: the DFN3 pack was dropped from
-/// ModelPackService (8.6 MB, unused — no tool ever claimed it). If the
-/// DSP pipeline is ever ported + verified on-device, re-register the
-/// pack (its four files were mirrored on nigraantv.xyz/apps/models/).
+/// [enhanceVoice] — DeepFilterNet3 (DFN3) is the denoise stage
+/// (v1.34.0): a faithful Dart port of the OFFICIAL libDF DSP
+/// pipeline (ERB filterbank, running normalisation states,
+/// ERB→FFT gain interpolation, deep-filter stage, 48 kHz STFT/
+/// ISTFT) around the DeepFilterNet3 ONNX graphs, in
+/// [Dfn3Service]. VERIFIED against the official `deep-filter`
+/// v0.5.6 binary on the user's real voice note (see
+/// ~/workspace/dfn3-poc/dfn3_ref.py + dfn3_stream_ref.py):
+/// streaming (600-frame chunks, GRU state carried) matches the
+/// binary at 30.11 dB, same as the full-file batch (30.16 dB).
+/// The models are the streaming graphs (GRU state surgery only,
+/// no weight changes) in the downloadable `dfn3` pack (8.6 MB,
+/// on-demand — NOT auto-downloaded; the tool downloads it on
+/// first use). After DFN3, the polish chain runs in ffmpeg:
+/// presence EQ -> gentle compression -> loudnorm -16 LUFS. The
+/// old `afftdn` step is GONE from this path — DFN3 already
+/// denoised (noise floor -28 dB vs the old chain's -3 dB), so a
+/// second denoise is redundant and risks musical-noise artefacts
+/// on the already-clean audio. When the pack is missing or DFN3
+/// fails for any reason, [enhanceVoice] falls back to the old
+/// full ffmpeg chain (highpass -> afftdn -> EQ -> compressor ->
+/// loudnorm), so the tool never breaks.
 ///
 /// Both methods NEVER throw: false means "could not enhance, keep
 /// the original file".
@@ -38,6 +36,9 @@ library;
 
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
+import 'dfn3_service.dart';
 import 'ffmpeg_service.dart';
 import 'model_pack_service.dart';
 
@@ -46,6 +47,22 @@ class AudioEnhanceService {
 
   /// Shared instance (the contract API).
   static final AudioEnhanceService instance = AudioEnhanceService._();
+
+  /// Polish chain after DFN3 (EQ -> compressor -> loudnorm). NO
+  /// `afftdn`: DFN3 already denoised (noise floor -28 dB), so a
+  /// second denoise is redundant and risks musical-noise artefacts.
+  static const String kDfn3PolishChain =
+      'equalizer=f=3000:width_type=o:width=2:g=3,'
+      'acompressor=threshold=0.5:ratio=3:attack=20:release=200,'
+      'loudnorm=I=-16:TP=-1.5:LRA=11';
+
+  /// Legacy full chain (highpass -> afftdn -> EQ -> compressor ->
+  /// loudnorm). Used only when DFN3 cannot run.
+  static const String kLegacyVoiceChain =
+      'highpass=f=80,afftdn=nf=-25,'
+      'equalizer=f=3000:width_type=o:width=2:g=3,'
+      'acompressor=threshold=0.5:ratio=3:attack=20:release=200,'
+      'loudnorm=I=-16:TP=-1.5:LRA=11';
 
   /// Output codec for a path: WAV keeps PCM, everything else AAC
   /// (the app's audio exports are wav/m4a in practice).
@@ -109,21 +126,74 @@ class AudioEnhanceService {
   }
 
   /// Enhances a voice recording in [inPath], writing [outPath]:
-  /// gentle denoise + presence lift + compression + loudness
-  /// normalization to -16 LUFS (podcast/voice level). Ships the
-  /// ffmpeg chain documented in the file header — DeepFilterNet3's
-  /// ONNX pipeline is NOT ported in v1.4.0 (see header for why).
-  /// If the full chain fails, a plain loudnorm pass is tried.
+  /// DeepFilterNet3 AI denoise + presence lift + compression +
+  /// loudness normalization to -16 LUFS (podcast/voice level).
+  /// DFN3 runs in a background isolate (blocking ONNX FFI + Dart
+  /// DSP — see [dfn3IsolateJob]); the pack downloads on first use.
+  /// On ANY DFN3 failure the old ffmpeg chain runs instead, so the
+  /// tool never breaks. If the full chain fails, a plain loudnorm
+  /// pass is tried.
   Future<bool> enhanceVoice(String inPath, String outPath) async {
+    if (await _enhanceVoiceDfn3(inPath, outPath)) return true;
+    return await _enhanceVoiceLegacy(inPath, outPath);
+  }
+
+  /// DFN3 path: pack -> decode to 48 kHz mono -> DFN3 (isolate) ->
+  /// polish chain (EQ -> compressor -> loudnorm). No `afftdn`:
+  /// DFN3 already denoised (see file header). Returns false on any
+  /// failure so the caller falls back to the legacy chain.
+  Future<bool> _enhanceVoiceDfn3(String inPath, String outPath) async {
     try {
-      final bool ok = await _runChain(
-        inPath,
-        outPath,
-        'highpass=f=80,afftdn=nf=-25,'
-        'equalizer=f=3000:width_type=o:width=2:g=3,'
-        'acompressor=threshold=0.5:ratio=3:attack=20:release=200,'
-        'loudnorm=I=-16:TP=-1.5:LRA=11',
-      );
+      if (!await ModelPackService.instance.ensurePack(kDfn3PackId)) {
+        return false;
+      }
+      final File? enc = await ModelPackService.instance
+          .packFile(kDfn3PackId, kDfn3EncFile);
+      final File? erb = await ModelPackService.instance
+          .packFile(kDfn3PackId, kDfn3ErbDecFile);
+      final File? df = await ModelPackService.instance
+          .packFile(kDfn3PackId, kDfn3DfDecFile);
+      if (enc == null || erb == null || df == null) return false;
+      final String stamp =
+          DateTime.now().millisecondsSinceEpoch.toString();
+      final String tmpDir = Directory.systemTemp.path;
+      final String in48k = '$tmpDir/dfn3_${stamp}_in48k.wav';
+      final String out48k = '$tmpDir/dfn3_${stamp}_out48k.wav';
+      try {
+        // DFN3's fixed format: 48 kHz mono PCM.
+        final FfmpegResult dec = await FfmpegService.run(
+          '-y -i ${FfmpegService.q(inPath)} -vn -ac 1 -ar 48000 '
+          '-c:a pcm_s16le ${FfmpegService.q(in48k)}',
+        );
+        if (!dec.ok || !await _outputOk(in48k)) return false;
+        final bool enhanced = await compute(dfn3IsolateJob, <dynamic>[
+          enc.path,
+          erb.path,
+          df.path,
+          in48k,
+          out48k,
+        ]);
+        if (!enhanced || !await _outputOk(out48k)) return false;
+        // Polish only (no second denoise — DFN3 already denoised).
+        return await _runChain(out48k, outPath, kDfn3PolishChain);
+      } finally {
+        try {
+          await File(in48k).delete();
+        } catch (_) {}
+        try {
+          await File(out48k).delete();
+        } catch (_) {}
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Legacy path (unchanged): the old full ffmpeg chain with
+  /// `afftdn` denoise. Used only when DFN3 cannot run.
+  Future<bool> _enhanceVoiceLegacy(String inPath, String outPath) async {
+    try {
+      final bool ok = await _runChain(inPath, outPath, kLegacyVoiceChain);
       if (ok) return true;
       return await _runChain(
         inPath,

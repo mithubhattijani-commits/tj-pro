@@ -271,13 +271,14 @@ void main() {
         'and they edit the preset', (tester) async {
       final preset = await pumpMaker(tester);
       await _openMakerTool(tester, 'template');
-      // Point #42: the absorbed controls live in the Studio
-      // section of the drilled panel.
-      await _openSection(tester, 'studio');
+      // §10 Item A: the Studio section is split into drill-down
+      // sub-sections — open the one that owns each control.
+      await _openSection(tester, 'preset');
 
       // Preset selector shows the working preset's name.
       expect(find.text('${preset.name} preset'), findsOneWidget);
       // Kasheeda font status line.
+      await _openSection(tester, 'font');
       await _scrollPanelTo(
         tester,
         find.byKey(const Key('kasheedaStatus')),
@@ -285,6 +286,7 @@ void main() {
       expect(find.byKey(const Key('kasheedaStatus')), findsOneWidget);
 
       // Lower third: typing edits the preset field.
+      await _openSection(tester, 'lowerthird');
       await _scrollPanelTo(
         tester,
         find.byKey(const Key('studioLowerTitleField')),
@@ -297,6 +299,7 @@ void main() {
       expect(preset.lowerThirdTitle, 'Jaani Bhatti');
 
       // Category field edits the preset.
+      await _openSection(tester, 'category');
       await _scrollPanelTo(
         tester,
         find.byKey(const Key('studioCategoryField')),
@@ -309,6 +312,7 @@ void main() {
       expect(preset.categoryLabel, 'POLITICS');
 
       // Interview plate: name edits the preset.
+      await _openSection(tester, 'interview');
       await _scrollPanelTo(
         tester,
         find.byKey(const Key('studioInterviewNameField')),
@@ -322,6 +326,7 @@ void main() {
 
       // PIP: switch on reveals the scale slider; both edit.
       final pipBefore = preset.pipEnabled;
+      await _openSection(tester, 'pip');
       await _scrollPanelTo(
         tester,
         find.byKey(const Key('studioPipSwitch')),
@@ -338,6 +343,7 @@ void main() {
 
       // Chroma: switch on reveals the background chips.
       final chromaBefore = preset.chromaEnabled;
+      await _openSection(tester, 'chroma');
       await _scrollPanelTo(
         tester,
         find.byKey(const Key('studioChromaSwitch')),
@@ -354,6 +360,7 @@ void main() {
 
       // Intro/Outro: the switch edits the preset.
       final introBefore = preset.showIntro;
+      await _openSection(tester, 'intro');
       await _scrollPanelTo(
         tester,
         find.byKey(const Key('studioIntroSwitch')),
@@ -371,8 +378,10 @@ void main() {
         'editors, and they edit the preset', (tester) async {
       final preset = await pumpMaker(tester);
       await _openMakerTool(tester, 'ribbons');
-      // Point #42: the preset editors live in the Bands section.
-      await _openSection(tester, 'bands');
+      // §10 Item A: one 'Bands' section became a section per
+      // ribbon (editor + style) — the Top editor owns the text
+      // field, the Urdu editor its switch.
+      await _openSection(tester, 'top');
 
       await _scrollPanelTo(
         tester,
@@ -387,6 +396,7 @@ void main() {
 
       // The Urdu ribbon's on/off switch edits the preset.
       final enabledBefore = preset.urduRibbon.enabled;
+      await _openSection(tester, 'urdu');
       await _scrollPanelTo(
         tester,
         find.byKey(const Key('ribbonEnabled-urdu')),
@@ -458,7 +468,12 @@ void main() {
         'export at the one export door', (tester) async {
       await pumpMaker(tester);
       await _openMakerTool(tester, 'export');
-      expect(find.byKey(const Key('seoButton')), findsOneWidget);
+      // §6 (Stage 1): the SEO button is deleted — it must NOT
+      // come back. The frame export lives in the 'More' section
+      // (§10 Item A: 'Poster' is the poster export; 'More' is
+      // just the frame-export action).
+      expect(find.byKey(const Key('seoButton')), findsNothing);
+      await _openSection(tester, 'more');
       expect(
         find.byKey(const Key('templateFrameExportButton')),
         findsOneWidget,

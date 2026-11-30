@@ -22,9 +22,9 @@ class VoiceEnhancePanel extends StatelessWidget {
     return [
       SectionTitle('Voice Enhance'),
       const Text(
-        'The selected clip\'s sound, clean + clear: less noise, voice '
-        'band EQ, compression and loudness normalise — on-device '
-        '(AudioEnhanceService).',
+        'The selected clip\'s sound, clean + clear: AI denoise '
+        '(DeepFilterNet), voice band EQ, compression and loudness '
+        'normalise — on-device (AudioEnhanceService).',
         style: TextStyle(color: Colors.grey, fontSize: 12),
       ),
       const SizedBox(height: 8),

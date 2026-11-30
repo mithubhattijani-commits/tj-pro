@@ -303,6 +303,18 @@ class AppConfig {
     // on the Nigraan site (verified live: 200, 21,297,017 bytes).
     'rife_v46/rife_v4.6.onnx':
         'https://nigraantv.xyz/apps/models/rife_v4.6.onnx',
+    // DeepFilterNet 3 streaming graphs (MIT/Apache-2.0) — Voice
+    // Enhance denoise. Generated from the stock DeepFilterNet3
+    // graphs by ~/workspace/dfn3-poc/make_stream_graphs.py (GRU
+    // state surgery only, no weight changes) and mirrored on the
+    // Nigraan site; verified against the official binary (30.11 dB).
+    'dfn3/enc_stream.onnx':
+        'https://nigraantv.xyz/apps/models/enc_stream.onnx',
+    'dfn3/erb_dec_stream.onnx':
+        'https://nigraantv.xyz/apps/models/erb_dec_stream.onnx',
+    'dfn3/df_dec_stream.onnx':
+        'https://nigraantv.xyz/apps/models/df_dec_stream.onnx',
+    'dfn3/config.ini': 'https://nigraantv.xyz/apps/models/config.ini',
     // RNNoise model for ffmpeg's arnndn filter (official xiph models
     // mirrored by GregorR/rnnoise-models for exactly this filter):
     // cb.rnnn = the general-purpose speech model (conjoined-burgers).
