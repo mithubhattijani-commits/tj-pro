@@ -10147,6 +10147,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       if (!mounted) return;
       setState(() {
         project.reporterPhotoPath = out;
+        // BG Replace + chroma key (user order 2026-11-30): the
+        // replaced image is now the key's source — without this
+        // the next chroma key would operate on the pre-replace
+        // original and silently discard the replaced background.
+        project.reporterKeySourcePath = out;
         _reporterStatus = 'Background changed.';
         _reporterShowBgChoices = false;
       });
@@ -10189,6 +10194,11 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
       if (!mounted) return;
       setState(() {
         project.reporterPhotoPath = out;
+        // BG Replace + chroma key (user order 2026-11-30): the
+        // replaced image is now the key's source — without this
+        // the next chroma key would operate on the pre-replace
+        // original and silently discard the replaced background.
+        project.reporterKeySourcePath = out;
         _reporterStatus = 'Background photo applied.';
         _reporterShowBgChoices = false;
       });
