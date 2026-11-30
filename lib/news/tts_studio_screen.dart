@@ -355,6 +355,115 @@ class _TtsStudioScreenState extends State<TtsStudioScreen> {
     });
   }
 
+  /// Voice picker, grouped by engine: Gemini voices first under
+  /// "Best for Urdu", the rest under "Best for English". Grouping
+  /// uses each voice's own [StudioTtsEngine] — no hardcoded list.
+  /// A voice lands in the Gemini group only when its engine is
+  /// [StudioTtsEngine.gemini]; anything else goes to the English group.
+  Widget _voiceGroups() {
+    final gemini = StudioVoice.all
+        .where((v) => v.engine == StudioTtsEngine.gemini)
+        .toList();
+    final other = StudioVoice.all
+        .where((v) => v.engine != StudioTtsEngine.gemini)
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (gemini.isNotEmpty) ...[
+          const Text(
+            'Best for Urdu',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          _voiceGrid(gemini, gridKey: const Key('voiceGrid')),
+        ],
+        if (other.isNotEmpty) ...[
+          if (gemini.isNotEmpty) const SizedBox(height: 16),
+          const Text(
+            'Best for English',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          _voiceGrid(other),
+        ],
+      ],
+    );
+  }
+
+  Widget _voiceGrid(List<StudioVoice> voices, {Key? gridKey}) {
+    return GridView.count(
+      key: gridKey,
+      crossAxisCount: 4,
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      mainAxisSpacing: 8,
+      crossAxisSpacing: 8,
+      childAspectRatio: 0.85,
+      children: voices.map((voice) {
+        final selected = _voice.id == voice.id;
+        return InkWell(
+          key: Key('voiceCard-${voice.id}'),
+          onTap: () => setState(() => _voice = voice),
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            padding: const EdgeInsets.symmetric(
+              vertical: 8,
+              horizontal: 4,
+            ),
+            decoration: BoxDecoration(
+              color: selected
+                  ? const Color(0xFF7C3AED)
+                  : const Color(0xFF181828),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: selected
+                    ? const Color(0xFF7C3AED)
+                    : Colors.white24,
+              ),
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    voice.label,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    voice.gender == 'Female' ? 'Female' : 'Male',
+                    style: const TextStyle(
+                      color: Colors.grey,
+                      fontSize: 11,
+                    ),
+                  ),
+                  Text(
+                    voice.engine == StudioTtsEngine.gemini
+                        ? 'Gemini'
+                        : 'Edge • free',
+                    style: const TextStyle(
+                      color: Colors.grey,
+                      fontSize: 11,
+                    ),
+                  ),
+                  if (selected) const Icon(Icons.check, size: 16),
+                ],
+              ),
+            ),
+          ),
+        );
+      }).toList(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Theme(
@@ -461,77 +570,7 @@ class _TtsStudioScreenState extends State<TtsStudioScreen> {
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
-            GridView.count(
-              key: const Key('voiceGrid'),
-              crossAxisCount: 4,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              mainAxisSpacing: 8,
-              crossAxisSpacing: 8,
-              childAspectRatio: 0.85,
-              children: StudioVoice.all.map((voice) {
-                final selected = _voice.id == voice.id;
-                return InkWell(
-                  key: Key('voiceCard-${voice.id}'),
-                  onTap: () => setState(() => _voice = voice),
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 8,
-                      horizontal: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? const Color(0xFF7C3AED)
-                          : const Color(0xFF181828),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: selected
-                            ? const Color(0xFF7C3AED)
-                            : Colors.white24,
-                      ),
-                    ),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                        Text(
-                          voice.label,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          voice.gender == 'Female' ? 'Female' : 'Male',
-                          style: const TextStyle(
-                            color: Colors.grey,
-                            fontSize: 11,
-                          ),
-                        ),
-                        Text(
-                          voice.engine == StudioTtsEngine.gemini
-                              ? 'Gemini'
-                              : 'Edge • free',
-                          style: const TextStyle(
-                            color: Colors.grey,
-                            fontSize: 11,
-                          ),
-                        ),
-                        if (selected)
-                          const Icon(Icons.check, size: 16),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              }).toList(),
-            ),
+            _voiceGroups(),
             const SizedBox(height: 8),
             SizedBox(
               width: double.infinity,
