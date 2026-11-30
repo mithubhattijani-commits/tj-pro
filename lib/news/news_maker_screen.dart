@@ -11051,18 +11051,21 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
         style: TextStyle(fontWeight: FontWeight.bold),
       ),
       const SizedBox(height: 6),
-      // v1.5.2 (fix #60): ONE horizontal rail of voice chips —
-      // the old Wrap laid them out in uneven rows.
-      SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            for (final v in StudioVoice.all) ...[
-              _studioVoiceChip(v),
-              const SizedBox(width: 8),
-            ],
-          ],
-        ),
+      // Grouped by engine: Gemini voices first ("Best for Urdu"),
+      // then the rest ("Best for English") — same grouping as the
+      // TTS Studio picker. Each group is one horizontal rail.
+      _studioVoiceRail(
+        header: 'Best for Urdu',
+        voices: StudioVoice.all
+            .where((v) => v.engine == StudioTtsEngine.gemini)
+            .toList(),
+      ),
+      const SizedBox(height: 10),
+      _studioVoiceRail(
+        header: 'Best for English',
+        voices: StudioVoice.all
+            .where((v) => v.engine != StudioTtsEngine.gemini)
+            .toList(),
       ),
       const SizedBox(height: 8),
       // Build 12 (point #14h): the slider rows flex with the
@@ -11505,6 +11508,36 @@ class _NewsMakerScreenState extends State<NewsMakerScreen> {
   /// Selecting a Gemini voice also syncs [_voice] (the Gemini build
   /// path + project.voice); selecting Asad/Uzma routes the build to
   /// the free-TTS path via [_studioVoiceId] alone.
+  /// One labelled horizontal rail of voice chips (v1.5.2 fix #60:
+  /// a single rail, not a Wrap, so chips stay in one even row).
+  Widget _studioVoiceRail({
+    required String header,
+    required List<StudioVoice> voices,
+  }) {
+    if (voices.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          header,
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 6),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final v in voices) ...[
+                _studioVoiceChip(v),
+                const SizedBox(width: 8),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _studioVoiceChip(StudioVoice v) {
     final selected = _studioVoiceId == v.id;
     return InkWell(
